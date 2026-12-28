@@ -127,7 +127,7 @@ export function inline(text, place) {
 }
 
 export async function api(path, body) {
-  const res = await fetch(`/api${path}`, body ? { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body) } : {});
+  const res = await fetch(`/api${path}`, body ? { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body) } : {}).catch((e) => { throw Object.assign(e, { code: 'server-off' }); });
   const data = await res.json().catch(() => ({ error: 'internal' }));
   if (!res.ok) throw Object.assign(new Error(data.error), { code: data.error, detail: data.detail });
   return data;
@@ -145,14 +145,14 @@ export function errorText(e) {
     'file-not-found': L('هذا الملف مو ضمن آخر فحص. يمكن انحذف أو تغيّر اسمه.', 'This file is not in the last scan. It may have been moved or deleted.'),
     'module-not-found': L('هذا المديول مو ضمن آخر فحص.', 'This module is not in the last scan.'),
     'out-of-memory': L('المشروع أكبر من الذاكرة المتاحة. زِد ذاكرة Docker وجرّب مرة ثانية.', 'The project needs more memory than is available. Give Docker more memory and try again.'),
-    'opencode-off': L('ما قدرنا نوصل لـ opencode على هذا العنوان:', 'opencode did not answer at this address:'),
-    'opencode-password': L('opencode عليه كلمة مرور. حطها في OPENCODE_PASSWORD داخل ملف \u2066.env\u2069 وأعد التشغيل.', 'opencode has a password. Put it in OPENCODE_PASSWORD in .env and restart.'),
-    'opencode-other': L('فيه شيء ثاني شغال على هذا العنوان، مو opencode:', 'Something other than opencode is running at this address:'),
-    'opencode-busy': L('opencode ما رد بعد. أول تشغيل ياخذ دقيقة أو دقيقتين يجهّز نفسه، فانتظر وشيّك مرة ثانية. لو طوّل، أقفله وشغّله من جديد، أو تأكد إن الجدار الناري ما يمنع الحاوية من هذا العنوان:', 'opencode has not answered yet. Its first start can take a minute or two, so wait and check again. If it takes longer, restart it, or make sure a firewall is not keeping the container from this address:'),
-    'opencode-old': L('opencode شغال، بس نسخته قديمة وما نقدر نضمن إنها تقرا بس. حدّثها وشغّله من جديد.', 'opencode is running, but this version is too old for us to keep it read-only. Update it and start it again.'),
-    'opencode-two': L('هذا opencode 2، وطريقة الربط فيه تغيّرت وما ندعمها للحين. خلّه شغال عادي، وشغّل الإصدار الأول جنبه وبنلقاه لحالنا.', 'This is opencode 2. Its server works differently and is not supported yet. Leave it running and start version 1 next to it; we find it by ourselves.'),
+    'opencode-off': L('ما قدرنا نوصل لـ opencode. تأكد إن opencode serve شغال في الترمنال.', 'opencode could not be reached. Check that opencode serve is running in the terminal.'),
+    'opencode-busy': L('opencode تأخر وما رد. أول تشغيل ياخذ دقيقة أو دقيقتين يجهّز نفسه، ونشيّك لحالنا كل شوي.', 'opencode has not answered yet. Its first start can take a minute or two; we keep checking.'),
+    'opencode-password': L('كلمة مرور opencode مو صحيحة.', 'The opencode password is not right.'),
+    'opencode-version': L('اللي رد على هذا المنفذ مو نسخة opencode نعرفها. حدّث opencode، أو تأكد من رقم المنفذ:', 'What answers on this port is not a version of opencode we know. Update opencode, or check the port number:'),
     'opencode-error': L('opencode رجّع خطأ:', 'opencode returned an error:'),
+    'model-error': L('الموديل ما رد. تأكد من اشتراكه أو اختر موديل ثاني:', 'The model did not answer. Check your account with it, or choose another:'),
+    'no-host-path': L('ما نعرف مسار المشروع على جهازك. حط مجلد مشاريعك في PROJECTS_DIR داخل ملف \u2066.env\u2069 وأعد التشغيل.', 'We do not know where the project is on your computer. Set PROJECTS_DIR in .env and restart.'),
   };
-  const msg = known[e.code] || (e instanceof TypeError ? L('السيرفر المحلي ما يرد. تأكد إن الحاوية شغالة.', 'The local server is not responding. Check that the container is running.') : L('صار خطأ وما اكتملت العملية.', 'Something failed and the operation did not finish.'));
-  return h('div.note.tone-bad.stack.tight', { role: 'alert' }, h('p', {}, msg), e.detail && h('p.en.small.mono', {}, e.detail));
+  const msg = known[e.code] || (e.code === 'server-off' ? L('السيرفر المحلي ما يرد. تأكد إن الحاوية شغالة.', 'The local server is not responding. Check that the container is running.') : L('صار خطأ وما اكتملت العملية.', 'Something failed and the operation did not finish.'));
+  return h('div.note.tone-bad.stack.tight', { role: 'alert' }, h('p', {}, msg), (e.detail || (!known[e.code] && e.code !== 'server-off' && e.message)) && h('p.en.small.mono', {}, e.detail || e.message));
 }

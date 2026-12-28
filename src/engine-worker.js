@@ -27,6 +27,7 @@ const run = async (method, args) => {
     return { at: model.at, took: model.took, total: model.total };
   }
   if (!model) throw fail(409, 'not-scanned');
+  if (method === 'entry') { const top = (f) => f.split('/')[0]; return top(model.allFiles.find((f) => !f.startsWith('.')) || model.code[0]); }
   if (method === 'source') return source(...args);
   if (method === 'markdown') return markdownReport(model, ...args);
   if (method === 'tool') return callTool(model, ...args, source, (o) => grep(model.project.root, model.allFiles, o));

@@ -5,7 +5,7 @@ import vm from 'node:vm';
 import { baseOf, under } from './util.js';
 
 const BINARY = /\.(png|jpe?g|gif|webp|avif|ico|icns|bmp|woff2?|ttf|otf|eot|mp[34]|m4a|wav|ogg|flac|webm|mov|pdf|zip|t?gz|br|7z|rar|jar|wasm|node|so|dll|dylib|exe|psd|sqlite3?|db|map)$/i;
-/** Files that usually hold passwords and keys. The rules for opencode's `read` come from the same list. */
+/** Files that usually hold passwords and keys. The page turns the same list into rules for opencode. */
 export const SECRET = ['.env', '.env.*', '.npmrc', 'auth.json', '*.pem', '*.key', '*.p12', '*.pfx'];
 export const HARMLESS = ['.env.example', '.env.sample', '.env.template'];
 const matcher = (l) => new RegExp(`^(${l.map((s) => s.replace(/[.]/g, '\\.').replace(/\*/g, '.*')).join('|')})$`, 'i');

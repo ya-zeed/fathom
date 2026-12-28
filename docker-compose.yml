@@ -17,13 +17,6 @@ services:
       # Lets the page show and accept paths as they are on your computer. opencode needs them too.
       PROJECTS_HOST: "${PROJECTS_DIR:-${HOME:-${USERPROFILE:-}}}"
       HOST_HOME: "${HOME:-${USERPROFILE:-}}"
-      # opencode runs on your computer, outside the container.
-      OPENCODE_URL: "${OPENCODE_URL:-http://host.docker.internal:4096}"
-      OPENCODE_PASSWORD: "${OPENCODE_PASSWORD:-}"
-      # Where opencode finds the map when it has a question.
-      SELF_URL: "http://127.0.0.1:${PORT:-7171}"
-    extra_hosts:
-      - "host.docker.internal:host-gateway"
     read_only: true
     tmpfs:
       - /tmp

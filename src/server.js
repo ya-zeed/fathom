@@ -5,14 +5,14 @@ import { fileURLToPath } from 'node:url';
 import { config } from './config.js';
 import { addProjects, browse, hostPath, pickedProjects, readKeep, readLast, removeProject, writeKeep, writeLast } from './library.js';
 import { ask, forget, isReady, jobOf, startScan } from './engine.js';
+import { HARMLESS, SECRET } from './grep.js';
 import { handleMcp } from './mcp.js';
-import { question, status } from './opencode.js';
 import { fail } from './util.js';
 
 const PUBLIC = path.join(path.dirname(fileURLToPath(import.meta.url)), '..', 'public');
 const TYPES = { '.html': 'text/html; charset=utf-8', '.js': 'text/javascript; charset=utf-8', '.css': 'text/css; charset=utf-8', '.svg': 'image/svg+xml', '.woff2': 'font/woff2', '.txt': 'text/plain; charset=utf-8' };
 const HEADERS = {
-  'content-security-policy': "default-src 'self'; style-src 'self'; img-src 'self' data:; object-src 'none'; base-uri 'none'; frame-ancestors 'none'; form-action 'none'",
+  'content-security-policy': "default-src 'self'; connect-src 'self' http://localhost:* http://127.0.0.1:*; style-src 'self'; img-src 'self' data:; object-src 'none'; base-uri 'none'; frame-ancestors 'none'; form-action 'none'",
   'x-content-type-options': 'nosniff', 'referrer-policy': 'no-referrer', 'cross-origin-resource-policy': 'same-origin',
 };
 
@@ -38,6 +38,8 @@ const routes = {
   'POST /api/projects/:id/scan': async ({ id }) => { await scan(await projectById(id)); return { state: 'running' }; },
   'GET /api/projects/:id/scan': async ({ id }) => jobOf(id),
   'POST /api/projects/:id/keep': async ({ id }, _q, body) => { const p = await projectById(id), keep = await writeKeep(id, body); await scan(p); return { keep }; },
+  // The page asks opencode itself. Here is what it has to tell it about the project.
+  'GET /api/projects/:id/brief': async ({ id }) => { const p = await projectById(id); return { name: p.name, dir: p.full, entry: await ask(id, 'entry'), text: (await ask(id, 'tool', 'overview', {})).slice(0, 6000), secret: SECRET, harmless: HARMLESS }; },
   'GET /api/projects/:id/report': about('report', () => []),
   'GET /api/projects/:id/map': about('map', (q) => [text(q, 'at')]),
   'GET /api/projects/:id/place': about('place', (q) => [text(q, 'key')]),
@@ -50,14 +52,13 @@ const routes = {
   'GET /api/projects/:id/knots': about('knots', () => []),
   'GET /api/projects/:id/packages': about('packs', () => []),
   'GET /api/projects/:id/source': about('source', (q) => [text(q, 'p'), Number(q.get('from')) || 1, Number(q.get('to')) || undefined]),
-  'GET /api/ai': async () => status(),
 };
 
 const compile = (pattern) => new RegExp(`^${pattern.replace(/:(\w+)/g, '(?<$1>[a-f0-9]{12})')}$`);
 const compiled = Object.entries(routes).map(([k, fn]) => { const [method, pattern] = k.split(' '); return { method, fn, re: compile(pattern) }; });
-const ASK = compile('/api/projects/:id/ask'), MCP = compile('/mcp/:id'), FILE = compile('/api/projects/:id/report.md');
+const MCP = compile('/mcp/:id'), FILE = compile('/api/projects/:id/report.md');
 
-const OWN = new Set(['localhost', '127.0.0.1', '[::1]', new URL(config.selfUrl).hostname]);
+const OWN = new Set(['localhost', '127.0.0.1', '[::1]']);
 /** Reject requests from other sites (CSRF) and names that merely resolve to this machine (DNS rebinding). */
 function guard(req, isData) {
   const host = (req.headers.host || '').replace(/:\d+$/, '').toLowerCase();
@@ -88,28 +89,6 @@ async function serveStatic(pathname, res) {
   res.end(data);
 }
 
-/** One line of JSON per event, while the answer is being written. */
-async function answer(id, body, res) {
-  const project = await projectById(id);
-  if (typeof body.text !== 'string' || !body.text.trim() || body.text.length > 20_000) throw fail(400, 'no-question');
-  const brief = await ask(id, 'tool', 'overview', {});
-  const gone = new AbortController();
-  res.on('close', () => { if (!res.writableEnded) gone.abort(); });
-  const emit = (e) => {
-    if (!res.headersSent) res.writeHead(200, { ...HEADERS, 'content-type': 'application/x-ndjson; charset=utf-8', 'cache-control': 'no-store' });
-    if (!res.destroyed) res.write(`${JSON.stringify(e)}\n`);
-  };
-  try {
-    await question({ project, text: body.text, session: typeof body.session === 'string' ? body.session : null, model: typeof body.model === 'string' ? body.model : null, lang: body.lang === 'en' ? 'en' : 'ar', brief: brief.slice(0, 6000), signal: gone.signal }, emit);
-  } catch (e) {
-    if (gone.signal.aborted) return;
-    if (!res.headersSent) throw e;
-    if (!e.status) console.error(e);
-    emit({ type: 'error', code: e.code, detail: e.detail || e.message });
-  }
-  res.end();
-}
-
 export const server = http.createServer(async (req, res) => {
   const json = (code, body) => { res.writeHead(code, { ...HEADERS, 'content-type': 'application/json; charset=utf-8', 'cache-control': 'no-store' }); res.end(JSON.stringify(body)); };
   try {
@@ -124,8 +103,7 @@ export const server = http.createServer(async (req, res) => {
       res.writeHead(202, HEADERS); return res.end();
     }
     if (!isApi) return await serveStatic(decodeURIComponent(at), res);
-    const q = ASK.exec(at), f = FILE.exec(at);
-    if (q && req.method === 'POST') return await answer(q.groups.id, await readBody(req), res);
+    const f = FILE.exec(at);
     if (f && req.method === 'GET') {
       const md = await ask(f.groups.id, 'markdown', url.searchParams.get('lang') === 'en' ? 'en' : 'ar');
       res.writeHead(200, { ...HEADERS, 'content-type': 'text/markdown; charset=utf-8', 'content-disposition': 'attachment; filename="fathom-report.md"', 'cache-control': 'no-store' });

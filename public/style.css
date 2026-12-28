@@ -34,6 +34,7 @@ h3 { font-size: 14.5px; font-weight: 700; }
 a { color: var(--line); text-underline-offset: 3px; }
 :focus-visible { outline: 2px solid var(--crane); outline-offset: 2px; }
 [tabindex="-1"]:focus { outline: none; }
+[hidden] { display: none !important; }
 .sr { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
 code, pre, .mono { font-family: var(--font-mono); font-size: .94em; direction: ltr; unicode-bidi: isolate; }
 .soft { color: var(--ink-2); }
@@ -363,7 +364,7 @@ td.name { width: 45%; min-width: 15rem; }
 
 /* asking */
 .chat { flex: 1; min-height: 0; display: grid; grid-template-rows: auto minmax(0, 1fr) auto; width: min(54rem, 100%); margin: 0 auto; padding: 14px 18px; gap: 12px; }
-.chat .models { width: min(22rem, 60vw); } .chat .models .input { font-family: var(--font-mono); font-size: 13px; direction: ltr; }
+.chat-state select { width: min(22rem, 60vw); } .chat-state form .input { flex: 1; min-width: 12rem; } .chat-state { min-width: 0; max-height: 60vh; overflow: auto; }
 .log { overflow: auto; padding: 4px 2px 12px; gap: 16px; }
 .asked { justify-self: end; max-width: 85%; padding: 9px 14px; border-radius: 10px; background: var(--hull-up); border: 1px solid var(--rail); white-space: pre-wrap; overflow-wrap: anywhere; }
 .reply { max-width: 100%; }

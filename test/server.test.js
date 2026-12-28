@@ -17,37 +17,7 @@ await write('one/.env', 'TOKEN=hush\n');
 await write('one/.env.example', 'TOKEN=\n');
 await write('one/notes.md', 'the token goes in .env\naaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa!\n');
 
-/* ---- a stand-in for opencode ---- */
-const seen = [];
-let listener;
-const say = (type, properties) => listener.write(`data: ${JSON.stringify({ type, properties })}\n\n`);
-const fake = http.createServer(async (req, res) => {
-  let body = ''; for await (const c of req) body += c;
-  const at = req.url.split('?')[0], json = (v) => { res.setHeader('content-type', 'application/json'); res.end(JSON.stringify(v)); };
-  seen.push({ at: `${req.method} ${at}`, url: req.url, body: body && JSON.parse(body) });
-  if (at === '/global/health') return json({ healthy: true, version: '9.9.9' });
-  if (at === '/config/providers') return json({ providers: [{ id: 'p', name: 'P', models: { m: { id: 'm', name: 'M' }, blind: { id: 'blind', capabilities: { toolcall: false } } } }], default: { p: 'm' } });
-  if (at === '/config') return json({ model: 'p/m' });
-  if (at === '/mcp') return json({ fathom: { status: 'connected' } });
-  if (at === '/session') return json({ id: 'ses_1' });
-  if (at === '/event') { res.writeHead(200, { 'content-type': 'text/event-stream' }); res.flushHeaders(); listener = res; return undefined; }
-  if (at.endsWith('/prompt_async')) {
-    res.writeHead(204).end();
-    const s = 'ses_1';
-    say('message.updated', { info: { id: 'other', role: 'assistant', sessionID: 'ses_2' } });
-    say('message.updated', { info: { id: 'm1', role: 'assistant', sessionID: s } });
-    say('permission.asked', { id: 'per_1', sessionID: s });
-    say('message.part.updated', { part: { id: 't', messageID: 'm1', sessionID: s, type: 'tool', callID: 'c', tool: 'fathom_unused', state: { status: 'completed', input: { kind: 'files' } } } });
-    say('message.part.updated', { part: { id: 'x', messageID: 'm1', sessionID: s, type: 'text', text: 'he' } });
-    say('message.part.delta', { sessionID: s, messageID: 'm1', partID: 'x', field: 'text', delta: 'llo' });
-    say('message.part.updated', { part: { id: 'x', messageID: 'm1', sessionID: s, type: 'text', text: 'hello' } });
-    say('session.idle', { sessionID: s });
-    return undefined;
-  }
-  return json(true);
-});
-await new Promise((r) => fake.listen(0, '127.0.0.1', r));
-Object.assign(process.env, { PROJECTS_ROOT: root, DATA_DIR: path.join(tmp, 'data'), OPENCODE_URL: `http://127.0.0.1:${fake.address().port}` });
+Object.assign(process.env, { PROJECTS_ROOT: root, DATA_DIR: path.join(tmp, 'data') });
 delete process.env.PROJECTS_HOST;
 
 const { server } = await import('../src/server.js');
@@ -68,7 +38,7 @@ before(async () => {
   await post(`/api/projects/${id}/scan`, {});
   assert.equal((await scanned()).state, 'done');
 });
-after(async () => { forget(id); server.close(); server.closeAllConnections(); fake.close(); fake.closeAllConnections(); await fs.rm(tmp, { recursive: true, force: true }); });
+after(async () => { forget(id); server.close(); server.closeAllConnections(); await fs.rm(tmp, { recursive: true, force: true }); });
 
 test('a scan answers every page', async () => {
   for (const p of ['report', 'map', 'modules', 'clean', 'dupes', 'knots', 'packages', 'report.md', 'place?key=f:a.js', 'search?q=lost', 'source?p=a.js']) assert.equal((await call(`/api/projects/${id}/${p}`)).status, 200, p);
@@ -83,7 +53,7 @@ test('other sites cannot reach the data', async () => {
   assert.equal((await call('/api/projects', { headers: { host: 'evil.test' } })).status, 403);
   assert.equal((await call('/api/projects', { headers: { 'sec-fetch-site': 'cross-site' } })).status, 403);
   assert.equal((await call(`/mcp/${id}`, { method: 'POST', headers: { 'content-type': 'text/plain' }, body: '{}' })).status, 415);
-  assert.match((await call('/')).headers['content-security-policy'], /default-src 'self'/);
+  assert.match((await call('/')).headers['content-security-policy'], /default-src 'self'; connect-src 'self' http:\/\/localhost:\*/);
 });
 test('marking a file as used clears it, and undo brings it back', async () => {
   const dead = async () => { await scanned(); return (await call(`/api/projects/${id}/clean`)).json().files.map((f) => f.p); };
@@ -113,21 +83,10 @@ test('text search leaves secrets out and cannot be made to hang', async () => {
   assert.match(await find({ pattern: 'a(' }), /main\.js:2/);
   assert.match(await find({ pattern: '^(a+)+$' }), /Stopped/);
 });
-test('opencode: models that can use tools, and an answer as it is written', async () => {
-  const ai = (await call('/api/ai')).json();
-  assert.deepEqual([ai.ok, ai.model, ai.models.map((m) => m.id)], [true, 'p/m', ['p/m']]);
-  const events = (await post(`/api/projects/${id}/ask`, { text: 'hi', model: 'p/m', lang: 'en' })).body.trim().split('\n').map((l) => JSON.parse(l));
-  assert.deepEqual(events[0], { type: 'session', session: 'ses_1', mapped: true });
-  assert.equal(events.filter((e) => e.type === 'text').map((e) => e.delta).join(''), 'hello');
-  assert.equal(events.find((e) => e.type === 'tool').name, 'fathom_unused');
-  assert.equal(events.at(-1).type, 'done');
-});
-test('opencode: may look, may not touch', () => {
-  const session = seen.find((r) => r.at === 'POST /session').body, prompt = seen.find((r) => r.at.endsWith('/prompt_async'));
-  assert.deepEqual(session.permission[0], { permission: '*', pattern: '*', action: 'deny' });
-  assert.ok(!session.permission.some((r) => r.action === 'allow' && ['*', 'grep', 'bash', 'edit', 'write', 'webfetch', 'task'].includes(r.permission)));
-  assert.equal(prompt.body.tools, undefined); // it would replace the rules above
-  assert.ok(session.permission.findLastIndex((r) => r.permission === 'read' && r.pattern === '*.env' && r.action === 'deny') > session.permission.findIndex((r) => r.permission === 'read' && r.pattern === '*'));
-  assert.ok(prompt.url.includes(encodeURIComponent(path.join(root, 'one'))));
-  assert.equal(seen.find((r) => r.at === 'POST /permission/per_1/reply').body.reply, 'reject');
+test('the page learns what opencode has to know: the real path, the summary, and which files hold secrets', async () => {
+  const b = (await call(`/api/projects/${id}/brief`)).json();
+  assert.equal(b.dir, path.join(root, 'one'));
+  assert.ok((await fs.readdir(b.dir)).includes(b.entry) && !b.entry.startsWith('.'));
+  assert.match(b.text, /Unused: \d+ files/);
+  assert.ok(b.secret.includes('.env') && b.harmless.includes('.env.example'));
 });
