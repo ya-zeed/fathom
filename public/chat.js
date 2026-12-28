@@ -91,14 +91,17 @@ export function chatView(report) {
       picker.replaceChildren(input, h('datalist', { id: 'models' }, ai.models.slice(0, 2000).map((x) => h('option', { value: x.id }, `${x.name} · ${x.provider}`))));
       state.replaceChildren(h('div.row', {}, h('span.lamp-label.tone-ok', {}, h('i.lamp'), h('bdi', {}, `opencode ${ai.version}`)), picker, h('span.spacer'), t.turns.length > 0 && h('button.btn.quiet', { type: 'button', onclick: () => { t.stop?.abort(); t.session = null; t.turns = []; drawLog(); drawState(); } }, icon('plus'), L('محادثة جديدة', 'New chat'))));
     } else {
-      const other = ai.error === 'opencode-other', old = ai.error === 'opencode-old', off = ai.error === 'opencode-off', port = other ? 4097 : 4096;
+      const other = ai.error === 'opencode-other', old = ai.error === 'opencode-old', two = ai.error === 'opencode-two', off = ai.error === 'opencode-off', busy = ai.error === 'opencode-busy';
+      // Version two keeps its own chats; a database of its own keeps version one away from them.
+      const serve = `${two ? 'OPENCODE_DB=fathom.db npx -y opencode-ai@1.19.6' : 'opencode'} serve --port ${other || two ? 4097 : 4096}${ai.listen ? ` --hostname ${ai.listen}` : ''}`;
       state.replaceChildren(h('div.card.stack', {}, h('h3', {}, L('شغّل opencode على جهازك', 'Start opencode on your computer')),
         !off && errorText({ code: ai.error, detail: ai.detail }),
         old && command('opencode upgrade'),
         other && [h('p.soft', {}, L('تبي تعرف وش اللي ماخذ المنفذ؟', 'To see what is using the port:')), command('lsof -nP -iTCP:4096 -sTCP:LISTEN')],
-        h('p.soft', {}, other ? L('أو اتركه، وشغّل opencode على منفذ ثاني ونلقاه لحالنا:', 'Or leave it and start opencode on another port; we find it by ourselves:') : L('افتح الطرفية وشغّل هذا الأمر، وخلّه مفتوح:', 'Open a terminal, run this, and leave it open:')), command(`opencode serve --port ${port}`),
+        !busy && [h('p.soft', {}, other ? L('أو اتركه، وشغّل opencode على منفذ ثاني ونلقاه لحالنا:', 'Or leave it and start opencode on another port; we find it by ourselves:') : L('افتح الطرفية وشغّل هذا الأمر، وخلّه مفتوح:', 'Open a terminal, run this, and leave it open:')), command(serve)],
+        two && h('p.small.soft', {}, L('لو ما لقيت موديلك في القائمة، سجّل دخولك فيه مرة وحدة: ', 'If your model is not on the list, sign in there once: '), h('code', {}, 'npx -y opencode-ai@1.19.6 auth login')),
         h('p.small.soft', {}, L('يستخدم الموديل والاشتراك اللي أنت مسجل فيهم أصلًا في opencode، وما نشوف مفاتيحك.', 'It uses the model and account you already have in opencode; we never see your keys.')),
-        off && [h('p.small.soft', {}, L('ندوّر عليه هنا: ', 'We look for it at: '), h('code', {}, ai.url)), ai.url.includes('host.docker.internal') && h('p.small.soft', {}, L('على Linux مع Docker شغّله كذا: ', 'On Linux with Docker, run it like this: '), h('code', {}, 'opencode serve --port 4096 --hostname 172.17.0.1'))],
+        off && h('p.small.soft', {}, L('ندوّر عليه هنا: ', 'We look for it at: '), h('code', {}, ai.url)),
         h('div', {}, h('button.btn.main', { type: 'button', onclick: () => check() }, icon('refresh'), L('شيّك مرة ثانية', 'Check again')))));
     }
   }

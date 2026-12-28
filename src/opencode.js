@@ -1,4 +1,5 @@
 /** Talk to the opencode server on the user's own computer. It may read the project and ask the map; it may not change anything. */
+import dns from 'node:dns/promises';
 import { config } from './config.js';
 import { HARMLESS, SECRET } from './grep.js';
 import { fail } from './util.js';
@@ -16,7 +17,7 @@ async function call(method, path, body, { signal, ms = 15_000 } = {}) {
   let res;
   try { res = await fetch(base + path, { method, headers: headers(), body: body === undefined ? undefined : JSON.stringify(body), signal: signal ? AbortSignal.any([signal, AbortSignal.timeout(ms)]) : AbortSignal.timeout(ms) }); } catch (e) {
     if (signal?.aborted) throw e;
-    throw fail(502, 'opencode-off', base);
+    throw fail(502, e.name === 'TimeoutError' ? 'opencode-busy' : 'opencode-off', base);
   }
   if (res.status === 401) throw fail(502, 'opencode-password');
   const text = await res.text();
@@ -34,26 +35,34 @@ function stranger(res, text = '') {
 const at = (dir) => `?directory=${encodeURIComponent(dir)}`;
 
 /** Is it there, and which models can it use? */
+/** On Linux a container reaches the computer through Docker's own network, where opencode does not listen unless told to. */
+async function bridge() {
+  if (new URL(config.opencodeUrl).hostname !== 'host.docker.internal') return undefined;
+  const { address } = await dns.lookup('host.docker.internal', 4).catch(() => ({}));
+  return /^172\.(1[6-9]|2\d|3[01])\./.test(address || '') ? address : undefined;
+}
 export async function status() {
   let first;
   for (const url of places()) {
     base = url;
     const s = await statusAt();
     if (s.ok) return s;
-    // Report the first address, unless only the second one had something to say.
-    if (!first || (first.error === 'opencode-off' && s.error !== 'opencode-off')) first = s;
+    // Report the first address, unless only the second one had something to say or is still getting ready.
+    if (!first || (first.error === 'opencode-off' && s.error !== 'opencode-off') || s.error === 'opencode-busy') first = s;
   }
   base = first.url;
-  return first;
+  return { ...first, listen: await bridge() };
 }
 async function healthOf() {
+  let odd;
   try {
     const h = await call('GET', '/global/health', undefined, { ms: 3000 });
     if (h?.healthy) return h;
-  } catch (e) { if (e.code !== 'opencode-other' && e.code !== 'opencode-error') throw e; if (e.code === 'opencode-other') { if (await isOpencode()) throw fail(502, 'opencode-old'); throw e; } }
-  if (await call('GET', '/api/health', undefined, { ms: 3000 }).then((h) => h?.healthy, (e) => e.code === 'opencode-password')) throw fail(502, 'opencode-two');
+  } catch (e) { if (!['opencode-other', 'opencode-old', 'opencode-error'].includes(e.code)) throw e; odd = e; }
+  // Version two answers everything it does not know with its web page, so ask at its own address before judging that page.
+  if (await call('GET', '/api/health', undefined, { ms: 3000 }).then((h) => h?.healthy === true, (e) => e.code === 'opencode-password')) throw fail(502, 'opencode-two');
   if (await isOpencode()) throw fail(502, 'opencode-old');
-  throw fail(502, 'opencode-other', base);
+  throw odd?.code === 'opencode-other' || odd?.code === 'opencode-old' ? odd : fail(502, 'opencode-other', base);
 }
 const isOpencode = () => call('GET', '/config/providers', undefined, { ms: 8000 }).then((p) => Array.isArray(p?.providers), () => false);
 async function statusAt() {
