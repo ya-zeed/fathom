@@ -1,0 +1,35 @@
+services:
+  fathom:
+    build: .
+    image: fathom
+    container_name: fathom
+    init: true
+    restart: unless-stopped
+    ports:
+      # Reachable from this computer only, not from the network.
+      - "127.0.0.1:${PORT:-7171}:7171"
+    volumes:
+      # The folder you pick projects from: your home folder unless PROJECTS_DIR says otherwise.
+      # Read-only, so the container cannot change anything in it.
+      - "${PROJECTS_DIR:-${HOME:-${USERPROFILE:-..}}}:/projects:ro"
+      - fathom-data:/data
+    environment:
+      # Lets the page show and accept paths as they are on your computer. opencode needs them too.
+      PROJECTS_HOST: "${PROJECTS_DIR:-${HOME:-${USERPROFILE:-}}}"
+      HOST_HOME: "${HOME:-${USERPROFILE:-}}"
+      # opencode runs on your computer, outside the container.
+      OPENCODE_URL: "${OPENCODE_URL:-http://host.docker.internal:4096}"
+      OPENCODE_PASSWORD: "${OPENCODE_PASSWORD:-}"
+      # Where opencode finds the map when it has a question.
+      SELF_URL: "http://127.0.0.1:${PORT:-7171}"
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
+    read_only: true
+    tmpfs:
+      - /tmp
+    cap_drop: [ALL]
+    security_opt:
+      - no-new-privileges:true
+
+volumes:
+  fathom-data:
