@@ -13,6 +13,9 @@ await write('one/main.js', "import { a } from './a.js';\na();\n");
 await write('one/a.js', 'export const a = () => 1;\n');
 await write('one/lost.js', 'export const lost = 1;\n');
 await fs.writeFile(path.join(tmp, 'secret.js'), 'secret');
+await write('one/.env', 'TOKEN=hush\n');
+await write('one/.env.example', 'TOKEN=\n');
+await write('one/notes.md', 'the token goes in .env\naaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa!\n');
 
 /* ---- a stand-in for opencode ---- */
 const seen = [];
@@ -102,6 +105,14 @@ test('MCP: an assistant can list the tools and use them', async () => {
   assert.equal((await rpc('tools/call', { name: 'inspect', arguments: { path: 'nope.js' } })).result.isError, true);
   assert.equal((await rpc('nope')).error.code, -32601);
 });
+test('text search leaves secrets out and cannot be made to hang', async () => {
+  const find = async (args) => (await post(`/mcp/${id}`, { jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name: 'grep', arguments: args } })).json().result.content[0].text;
+  const all = await find({ pattern: 'token' });
+  assert.match(all, /\.env\.example:1/); assert.match(all, /notes\.md:1/); assert.doesNotMatch(all, /hush/);
+  assert.doesNotMatch(await find({ pattern: 'hush', under: '.env' }), /hush/);
+  assert.match(await find({ pattern: 'a(' }), /main\.js:2/);
+  assert.match(await find({ pattern: '^(a+)+$' }), /Stopped/);
+});
 test('opencode: models that can use tools, and an answer as it is written', async () => {
   const ai = (await call('/api/ai')).json();
   assert.deepEqual([ai.ok, ai.model, ai.models.map((m) => m.id)], [true, 'p/m', ['p/m']]);
@@ -114,9 +125,9 @@ test('opencode: models that can use tools, and an answer as it is written', asyn
 test('opencode: may look, may not touch', () => {
   const session = seen.find((r) => r.at === 'POST /session').body, prompt = seen.find((r) => r.at.endsWith('/prompt_async'));
   assert.deepEqual(session.permission[0], { permission: '*', pattern: '*', action: 'deny' });
-  assert.ok(!session.permission.some((r) => r.action === 'allow' && ['*', 'bash', 'edit', 'write', 'webfetch', 'task'].includes(r.permission)));
-  assert.equal(prompt.body.tools['*'], false);
-  assert.ok(!['bash', 'edit', 'write'].some((t) => prompt.body.tools[t]));
+  assert.ok(!session.permission.some((r) => r.action === 'allow' && ['*', 'grep', 'bash', 'edit', 'write', 'webfetch', 'task'].includes(r.permission)));
+  assert.equal(prompt.body.tools, undefined); // it would replace the rules above
+  assert.ok(session.permission.findLastIndex((r) => r.permission === 'read' && r.pattern === '*.env' && r.action === 'deny') > session.permission.findIndex((r) => r.permission === 'read' && r.pattern === '*'));
   assert.ok(prompt.url.includes(encodeURIComponent(path.join(root, 'one'))));
   assert.equal(seen.find((r) => r.at === 'POST /permission/per_1/reply').body.reply, 'reject');
 });

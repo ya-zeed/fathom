@@ -49,7 +49,7 @@ export async function analyze(project, progress = () => {}, keep = []) {
   const tangles = findTangles({ code, facts, units, unitOf, imports: g.imports, links: g.links, broken: g.broken, entry: g.entry, modules, status: g.status });
   const packages = await readPackages({ root, files, code, units, unitOf, external: g.external, status: g.status, isTest: (i) => isTest(code[i]), composer });
 
-  return new Model({ scan: project.id, project: { name: project.name, path: project.path, root }, at: new Date().toISOString(), took: Date.now() - started, code, facts, units, unitOf, g, modules, clones, tangles, packages, sure: families(code, g, facts), keep, allFiles: files.length });
+  return new Model({ scan: project.id, project: { name: project.name, path: project.path, root }, at: new Date().toISOString(), took: Date.now() - started, code, facts, units, unitOf, g, modules, clones, tangles, packages, sure: families(code, g, facts), keep, allFiles: files });
 }
 
 /**

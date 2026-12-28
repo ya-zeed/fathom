@@ -4,6 +4,7 @@ import path from 'node:path';
 import { analyze } from './analyze.js';
 import { markdownReport } from './report.js';
 import { callTool } from './tools.js';
+import { grep } from './grep.js';
 import { fail } from './util.js';
 
 let model = null;
@@ -28,7 +29,7 @@ const run = async (method, args) => {
   if (!model) throw fail(409, 'not-scanned');
   if (method === 'source') return source(...args);
   if (method === 'markdown') return markdownReport(model, ...args);
-  if (method === 'tool') return callTool(model, ...args, source);
+  if (method === 'tool') return callTool(model, ...args, source, (o) => grep(model.project.root, model.allFiles, o));
   if (OPEN.has(method)) return model[method](...args);
   throw fail(404, 'not-found');
 };

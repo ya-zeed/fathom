@@ -16,6 +16,7 @@ export const TOOLS = [
   T('duplicates', 'Code that exists more than once, largest first.', { under: path, limit }),
   T('tangles', 'What makes the project hard to follow: "cycles" of imports, modules that need each other ("mutual"), imports across borders ("borders"), one name with several meanings ("names"), files everything hangs on ("hubs"), imports that lead nowhere ("broken").', { kind: { type: 'string', enum: ['cycles', 'mutual', 'borders', 'names', 'hubs', 'broken'] }, limit }, ['kind']),
   T('packages', 'Installed packages and where each is used. Give a name for one package.', { name: { type: 'string' }, limit }),
+  T('grep', 'Search the text of every file in the project, not only code. Case does not matter. Files that hold secrets are left out.', { pattern: { type: 'string', description: 'A regular expression or plain text' }, under: { type: 'string', description: 'Only in this folder or file (optional)' }, limit }, ['pattern']),
   T('read_source', 'Read lines of a source file.', { path, from: { type: 'integer' }, to: { type: 'integer' } }, ['path']),
 ];
 
@@ -40,9 +41,9 @@ const rows = (list, n, f) => [...list.slice(0, n).map((x) => `- ${f(x)}`), ...(l
 const names = (n) => (n?.length ? n.join(', ') : 'runs it');
 const statusOf = { live: 'used', test: 'used only by tests', dead: 'NOT USED' };
 
-export async function callTool(m, name, args = {}, source) {
+export async function callTool(m, name, args = {}, source, grep) {
   const n = Math.min(200, Math.max(1, Number(args.limit) || 40)), out = [];
-  const inside = args.under ? new Set(m.filesOf(keyOf(m, args.under)).map((i) => m.code[i])) : null, near = (p) => !inside || inside.has(p);
+  const inside = args.under && name !== 'grep' ? new Set(m.filesOf(keyOf(m, args.under)).map((i) => m.code[i])) : null, near = (p) => !inside || inside.has(p);
   if (name === 'overview') {
     const t = m.total;
     out.push(`Project ${m.project.name}: ${t.files} code files, ${t.lines} lines (${t.languages.map(([l, c]) => `${l} ${c}`).join(', ')}).`,
@@ -117,6 +118,11 @@ export async function callTool(m, name, args = {}, source) {
     if (key[0] !== 'f') throw fail(400, 'not-a-file', `"${args.path}" is a folder.`);
     const s = await source(key.slice(2), args.from || 1, args.to || (args.from || 1) + 199);
     out.push(`${s.p} lines ${s.from}-${s.to} of ${s.total}`, ...s.text.map((l, i) => `${s.from + i}\t${l}`));
+  } else if (name === 'grep') {
+    const pattern = String(args.pattern || '').slice(0, 500);
+    if (!pattern) throw fail(400, 'no-pattern', 'Give a pattern to look for.');
+    const r = await grep({ pattern, folder: String(args.under || '').replace(/^\.?\/+|\/+$/g, ''), limit: n });
+    out.push(r.hits.length ? `${r.hits.length} lines${r.more ? ', and there are more' : ''}:` : r.more ? 'Stopped before the end without a match. Use a simpler pattern or a smaller folder.' : 'Nothing found.', ...r.hits.map((h) => `${h.p}:${h.l}: ${h.text}`));
   } else throw fail(404, 'no-such-tool', name);
   const text = out.join('\n');
   return text.length > 40_000 ? `${text.slice(0, 40_000)}\n… cut. Ask for a smaller part.` : text;

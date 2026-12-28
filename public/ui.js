@@ -148,6 +148,8 @@ export function errorText(e) {
     'opencode-off': L('ما قدرنا نوصل لـ opencode على هذا العنوان:', 'opencode did not answer at this address:'),
     'opencode-password': L('opencode عليه كلمة مرور. حطها في OPENCODE_PASSWORD داخل ملف \u2066.env\u2069 وأعد التشغيل.', 'opencode has a password. Put it in OPENCODE_PASSWORD in .env and restart.'),
     'opencode-other': L('فيه شيء ثاني شغال على هذا العنوان، مو opencode:', 'Something other than opencode is running at this address:'),
+    'opencode-old': L('opencode شغال، بس نسخته قديمة وما نقدر نضمن إنها تقرا بس. حدّثها وشغّله من جديد.', 'opencode is running, but this version is too old for us to keep it read-only. Update it and start it again.'),
+    'opencode-two': L('هذا opencode2 التجريبي، وما ندعمه للحين. شغّل opencode العادي.', 'This is the opencode2 preview, which is not supported yet. Start the regular opencode.'),
     'opencode-error': L('opencode رجّع خطأ:', 'opencode returned an error:'),
   };
   const msg = known[e.code] || (e instanceof TypeError ? L('السيرفر المحلي ما يرد. تأكد إن الحاوية شغالة.', 'The local server is not responding. Check that the container is running.') : L('صار خطأ وما اكتملت العملية.', 'Something failed and the operation did not finish.'));
