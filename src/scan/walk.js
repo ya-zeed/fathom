@@ -48,5 +48,9 @@ export async function walk(root) {
     await Promise.all(dirs.map((d) => go(d, rules)));
   };
   await go('', []);
-  return files.sort();
+  files.sort();
+  // Lets others tell a file that is missing from one that is made by a build and kept out of git.
+  const top = await fs.readFile(path.join(root, '.gitignore'), 'utf8').then((t) => ignore().add(t), () => null);
+  Object.defineProperty(files, 'ignored', { value: (p) => Boolean(top && p && !p.startsWith('.') && !p.startsWith('/') && top.ignores(p)) });
+  return files;
 }

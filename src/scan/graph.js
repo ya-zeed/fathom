@@ -2,9 +2,10 @@
 import fs from 'node:fs/promises';
 import path from 'node:path';
 import { baseOf, dirOf, join, norm, push, stemOf } from '../util.js';
+import { readTemplates, wiring } from './wiring.js';
 
 
-export async function link({ root, code, facts, units, unitOf, resolver, entries, composer }) {
+export async function link({ root, files, code, facts, units, unitOf, resolver, entries, composer }) {
   const n = code.length, index = new Map(code.map((f, i) => [f, i]));
   const links = [];    // who really uses whom: { f, t, n: names, l: line, k, ty: type only, via }
   const imports = [];  // what the code literally says, for cycles: { f, t, l, k, ty, n }
@@ -60,19 +61,23 @@ export async function link({ root, code, facts, units, unitOf, resolver, entries
     for (const s of facts[i].stars || []) { const t = target(i, s.s); if (t !== undefined) out.push(...everything(t, seen)); }
     return out;
   }
+  const testy = (i) => ['test', 'story'].includes(entries.get(code[i])?.kind);
+  const wires = wiring({ code, facts, origin, target, external: (i, s) => Boolean(resolver.resolve(code[i], s).pkg), loose: await readTemplates({ root, files, code, facts }), isTest: testy });
   function use(i, t, names, imp, kind) {
-    const hits = new Map(); // defining file -> names
-    const note = (j, name) => push(hits, j, name);
-    const mark = (o, whole) => { const u = { f: i, l: imp.l, ...(imp.t ? { t: 1 } : {}), ...(whole ? { w: 1 } : {}) }; o.x?.uses.push(u); for (const y of o.through) y.uses.push(u); };
+    const hits = new Map(), real = new Set(), lines = new Map(); // defining file -> names; files asked for more than a registration
+    let only = null; // the name just being followed only registers its class: [name, the list it sits in]
+    const note = (j, name) => { push(hits, j, name); if (only?.[2] && !lines.has(j)) lines.set(j, only[2]); if (!only || !wires?.judged(j, name)) real.add(j); };
+    const mark = (o, whole) => { const u = { f: i, l: imp.l, ...(only && wires?.judged(o.i, o.x?.n === 'default' ? o.x.as : o.x?.n) ? { r: 1 } : {}), ...(only ? { s: 1 } : {}), ...(imp.t ? { t: 1 } : {}), ...(whole ? { w: 1 } : {}) }; o.x?.uses.push(u); for (const y of o.through) y.uses.push(u); };
     for (const name of names) {
       if (name === '*') { const all = everything(t); for (const o of all) { mark(o, true); note(o.i, '*'); } if (!all.length) note(t, '*'); continue; }
+      only = imp.r?.find((r) => r[0] === name) || null;
       const o = origin(t, name);
       if (!o) { note(t, name); const d = table[t].get('default'); if (d?.k && !d.uses.some((u) => u.f === i)) d.uses.push({ f: i, l: imp.l }); continue; }
       if (o.all) { for (const y of everything(o.i)) { mark(y, true); note(y.i, '*'); } for (const y of o.through) y.uses.push({ f: i, l: imp.l }); note(o.i, '*'); continue; }
       mark(o); note(o.i, o.x && o.x.n === 'default' ? o.x.as || 'default' : o.x?.n || name);
     }
     if (!names.length) note(t, null);
-    for (const [j, list] of hits) if (j !== i) links.push({ f: i, t: j, n: [...new Set(list.filter(Boolean))], l: imp.l, k: kind, ...(imp.t ? { ty: 1 } : {}), ...(j !== t ? { via: t } : {}) });
+    for (const [j, list] of hits) if (j !== i) links.push({ f: i, t: j, n: [...new Set(list.filter(Boolean))], l: (!real.has(j) && lines.get(j)) || imp.l, k: kind, ...(real.has(j) ? {} : { rg: 1, ...(only?.[1] ? { ls: only[1] } : {}) }), ...(imp.t ? { ty: 1 } : {}), ...(j !== t ? { via: t } : {}) });
   }
 
   const missing = [];
@@ -113,6 +118,16 @@ export async function link({ root, code, facts, units, unitOf, resolver, entries
     }
   });
 
+  /* ---- Angular templates ---- */
+  // A list of classes that another file exports registers them only if every reader of the list does.
+  for (const l of links) if (l.ls && table[l.f].get(l.ls)?.uses.some((u) => u.f !== l.f && !u.s)) { delete l.rg; for (const x of facts[l.t].exports) for (const u of x.uses) if (u.f === l.f) delete u.r; }
+  for (const { from, to } of wires?.shown || []) {
+    const x = facts[to.i].exports.find((e) => e.n === to.n || e.as === to.n), line = from.tpl.els.find(([t]) => to.selector?.some((s) => s.tag === t))?.[1];
+    if (from.i === to.i) { if (x && !x.u) x.u = 1; continue; }
+    x?.uses.push({ f: from.i, l: from.html ? from.l : line || from.l, h: 1 });
+    links.push({ f: from.i, t: to.i, n: [to.n], l: from.html ? from.l : line || from.l, k: 'template', ...(from.html ? { h: `${from.html}${line ? `:${line}` : ''}` } : {}) });
+  }
+
   /* ---- names a framework imports for you ---- */
   const autoUnits = new Map();
   for (const u of units) {
@@ -147,7 +162,7 @@ export async function link({ root, code, facts, units, unitOf, resolver, entries
   await Promise.all([...new Map(missing.map((m) => [`${m.f}\0${m.s}`, m])).values()].slice(0, 5000).map(async (m) => {
     const base = path.join(root, m.at.replace(/^[@~]\//, ''));
     const found = await Promise.any(['', '.ts', '.tsx', '.js', '.d.ts', '.json', '/index.ts', '/index.js', '.vue'].map((e) => fs.access(base + e))).then(() => true, () => false);
-    if (!found) broken.push({ f: m.f, s: m.s, l: m.l, ...(m.unit !== undefined ? { unit: m.unit } : {}) });
+    if (!found && !files.ignored?.(norm(m.at.replace(/^[@~]\//, '')) || '')) broken.push({ f: m.f, s: m.s, l: m.l, ...(m.unit !== undefined ? { unit: m.unit } : {}) });
   }));
 
   // Folders loaded by pattern from ordinary code: entities: ['dist/**/*.entity.js']
@@ -196,7 +211,7 @@ export async function link({ root, code, facts, units, unitOf, resolver, entries
   facts.forEach((f) => { for (const s of f.paths) { const t = s.replace(/\.\w+$/, '').split('/'); strings.add(f.php && !s.includes('/') ? s : t.slice(-2).join('/')); } });
 
   const out = Array.from({ length: n }, () => []);
-  for (const l of links) out[l.f].push(l.t);
+  for (const l of links) if (!l.rg) out[l.f].push(l.t); // being registered does not make a class used
   const reach = (roots) => { const seen = new Uint8Array(n), q = [...roots]; q.forEach((r) => { seen[r] = 1; }); while (q.length) for (const t of out[q.pop()]) if (!seen[t]) { seen[t] = 1; q.push(t); } return seen; };
   const ids = [...entry.keys()];
   const prod = reach(ids.filter((i) => entry[i] && !isTestKind(entry[i]))), all = reach(ids.filter((i) => entry[i]));
@@ -206,13 +221,22 @@ export async function link({ root, code, facts, units, unitOf, resolver, entries
   for (let again = true; again;) { again = false; for (const p of passes) { const v = through[p.f] || (prod[p.f] ? 2 : all[p.f] ? 1 : 0); if (v > through[p.t] && !facts[p.t].exports.some((x) => x.k !== 'reexport') && [...table[p.t].values()].some((x) => x.uses.length)) { through[p.t] = v; again = true; } } }
   const status = ids.map((i) => (prod[i] || through[i] === 2 ? 'live' : all[i] || through[i] === 1 ? 'test' : 'dead'));
 
+  // Registered by living code and touched by nothing else but its own test: the test does not make it used.
+  const idle = new Set(links.filter((l) => l.rg && status[l.f] === 'live' && status[l.t] === 'test' && !entry[l.t]).map((l) => l.t));
+  if (idle.size) {
+    const seen = new Uint8Array(n), q = ids.filter((i) => entry[i]);
+    q.forEach((i) => { seen[i] = 1; });
+    while (q.length) { const i = q.pop(); if (!idle.has(i)) for (const t of out[i]) if (!seen[t]) { seen[t] = 1; q.push(t); } }
+    ids.forEach((i) => { if (idle.has(i) || (status[i] === 'test' && all[i] && !seen[i])) status[i] = 'dead'; });
+  }
+
   // Names in strings may be how something is loaded; then we say "maybe" instead of "dead".
   const hinted = (i) => {
     const f = code[i];
     if (facts[i].blade) { const m = /views\/(.+)\.blade\.php$/.exec(f); return m && strings.has(m[1].replaceAll('/', '.')); }
     return strings.has(`${baseOf(dirOf(f))}/${stemOf(f)}`) || (stemOf(f) === 'index' && strings.has(dirOf(f).split('/').slice(-2).join('/')));
   };
-  return { index, links, imports, passes, external, broken, entry, status, hinted, isTestKind, known: (fq) => classes.has(fq.toLowerCase()) };
+  return { index, links, imports, passes, external, broken, entry, status, hinted, isTestKind, wires, known: (fq) => classes.has(fq.toLowerCase()) };
 }
 
 /** Say for every export and method whether anything alive asks for it. */
@@ -226,7 +250,7 @@ export function judge({ facts, status, entry, mentions, known = () => true }) {
   };
   facts.forEach((f, i) => {
     for (const x of f.exports) {
-      const uses = x.uses.filter((u) => u.f !== i || u.e);
+      const uses = x.uses.filter((u) => (u.f !== i || u.e) && !u.r);
       const live = uses.some((u) => status[u.f] === 'live'), tests = uses.some((u) => status[u.f] === 'test');
       x.v = live ? 'used' : tests ? 'tests' : x.u > 0 ? 'local' : 'none';
       if (entry[i] && x.v !== 'used') x.v = 'used';

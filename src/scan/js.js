@@ -1,5 +1,6 @@
 /** What one JavaScript or TypeScript file offers and asks for, down to each name. */
 import { parseSync } from 'oxc-parser';
+import { KINDS, isList, listed, readClass } from './decor.js';
 import { hashText, lex, fingerprints, shapeHash } from './lex.js';
 
 const LANG = { ts: 'ts', mts: 'ts', cts: 'ts', tsx: 'tsx', js: 'jsx', mjs: 'jsx', cjs: 'jsx', jsx: 'jsx', vue: 'ts', svelte: 'ts', astro: 'tsx' };
@@ -83,6 +84,10 @@ export function readJs(file, text, { code = text, extra, wantAlias, wantFree, fp
   const importLines = new Set();
   const addImport = (imp, node) => { imp.l = line(node.start); out.imports.push(imp); return imp; };
   const bindImport = (local, imp, name) => importedAs.set(local, { imp, name });
+  // Angular and Nest: classes with their decorators, and names that appear only to be registered somewhere.
+  const wired = /@[A-Z]\w*\s*\(|\bproviders\s*:/.test(code), ng = [], reg = new Map(), regAt = new Map(), lists = new Map();
+  let inMeta = false;
+  const register = (node) => { for (const [name, at] of listed(node)) { const k = name.replace('...', ''); reg.set(k, (reg.get(k) || 0) + 1); if (!regAt.has(k)) regAt.set(k, line(at.start)); } };
   const fnStack = [];
   const bind = (nodes) => { for (const f of fnStack) for (const n of nodes) f.locals.add(n.name); };
 
@@ -180,7 +185,11 @@ export function readJs(file, text, { code = text, extra, wantAlias, wantFree, fp
     const name = n.id?.name;
     if (n.superClass) visit(n.superClass, n);
     visit(n.superTypeArguments, n); visit(n.typeParameters, n);
+    const info = wired && readClass(n, line, text);
+    if (info) { if (info.words) { for (const w of info.words.matchAll(/[A-Za-z_$][\w$]*/g)) mention(w[0]); delete info.words; } ng.push(info); }
+    inMeta = Boolean(info && KINDS.has(info.d));
     n.decorators?.forEach((d) => visit(d, n));
+    inMeta = false;
     n.implements?.forEach((i) => visit(i, n));
     // A subclass or an implementation can be called through its parent, so its methods cannot be judged by name.
     const contract = Boolean(n.superClass || n.implements?.length);
@@ -310,6 +319,7 @@ export function readJs(file, text, { code = text, extra, wantAlias, wantFree, fp
       case 'Property':
         if (slot === 'pattern') { if (!n.computed) mention(nameOf(n.key)); else visit(n.key, n); if (n.value.type === 'AssignmentPattern') { visit(n.value.right, n); if (n.value.left.type !== 'Identifier') visit(n.value.left, n, 'pattern'); } else if (n.value.type !== 'Identifier') visit(n.value, n, 'pattern'); return; }
         if (n.computed) visit(n.key, n);
+        if (wired && !n.computed && (inMeta ? isList(nameOf(n.key)) : nameOf(n.key) === 'providers')) register(n.value);
         if (wantAlias && !n.computed && nameOf(n.key) === 'alias') alias(n.value);
         if (/^(ArrowFunction|Function)Expression$/.test(n.value.type)) func(n.value, nameOf(n.key)); else visit(n.value, n);
         return;
@@ -331,6 +341,11 @@ export function readJs(file, text, { code = text, extra, wantAlias, wantFree, fp
     const text1 = (x) => { const s = []; const go = (y) => { if (!y || typeof y !== 'object') return; if (Array.isArray(y)) { y.forEach(go); return; } const t = str(y); if (t !== null) { s.push(t); return; } for (const k in y) if (y[k] && typeof y[k] === 'object') go(y[k]); }; go(x); return s.join('/'); };
     if (v.type === 'ObjectExpression') for (const p of v.properties) if (p.type === 'Property' && nameOf(p.key)) out.alias.push([nameOf(p.key), text1(p.value)]);
     if (v.type === 'ArrayExpression') for (const o of v.elements) if (o?.type === 'ObjectExpression') { const f = o.properties.find((p) => nameOf(p.key) === 'find'), r = o.properties.find((p) => nameOf(p.key) === 'replacement'); if (f && r) out.alias.push([str(f.value) ?? f.value.regex?.pattern.replace(/^\^|\\|\$$/g, '') ?? '', text1(r.value)]); }
+  }
+  // `const COMPONENTS = [A, B]` that is only ever spread into such a list registers what is in it.
+  for (const [name, v] of [...locals, ...body.filter((n) => n.type === 'ExportNamedDeclaration' && n.declaration?.type === 'VariableDeclaration').flatMap((n) => n.declaration.declarations.filter((d) => d.id.name).map((d) => [d.id.name, d.init]))]) {
+    const a = v?.type === 'ArrayExpression' ? v : v?.type === 'TSAsExpression' || v?.type === 'TSSatisfiesExpression' ? v.expression : null;
+    if (a?.type === 'ArrayExpression' && a.elements.length && a.elements.every((x) => listed(x).length)) lists.set(name, listed({ ...a, type: 'ArrayExpression' }).map(([x, at]) => [x, line(at.start)]));
   }
   for (const n of body) visit(n, ast.program, n.type === 'ExportDefaultDeclaration' ? 'default' : undefined);
 
@@ -364,7 +379,21 @@ export function readJs(file, text, { code = text, extra, wantAlias, wantFree, fp
     const via = importedAs.get(x.local);
     if (via && !(refs.get(x.local) > 0)) { via.imp.n = via.imp.n.filter((y) => y !== via.name); if (!via.imp.n.length) via.imp.k = 'reexport'; }
   }
-  for (const x of out.exports) { if (x.k !== 'reexport') x.u = x.local ? refs.get(x.local) || 0 : 0; delete x.local; }
+  if (ng.length || reg.size || lists.size) {
+    const shown = new Set(out.exports.filter((x) => x.local).map((x) => x.local)), only = (name) => (reg.get(name) || 0) > 0 && (refs.get(name) || 0) <= reg.get(name);
+    for (const [name, items] of lists) {
+      const outside = shown.has(name) && !only(name) && !(refs.get(name) > 0);
+      if (only(name) || outside) for (const [x, l] of items) { const k = x.replace('...', ''); reg.set(k, (reg.get(k) || 0) + 1); if (!regAt.has(k)) regAt.set(k, l); if (outside) (out.via ||= {})[k] = name; } else lists.delete(name);
+    }
+    for (const [local, { imp, name }] of importedAs) if (only(local)) (imp.r ||= []).push([name, out.via?.[local], regAt.get(local)]);
+    if (ng.length) out.ng = ng;
+    if (lists.size) out.lists = Object.fromEntries(lists);
+    const named = new Set([...ng.flatMap((c) => [c.up, ...['imports', 'declarations', 'exports', 'providers', 'controllers'].flatMap((k) => (c[k] || []).map(([x]) => x))]), ...[...lists.values()].flat().map(([x]) => x)].filter(Boolean).map((x) => x.replace('...', '')));
+    out.binds = Object.fromEntries([...named].filter((x) => importedAs.has(x)).map((x) => { const { imp, name } = importedAs.get(x); return [x, [imp.s, name]]; }));
+    for (const x of out.exports) if (x.local && only(x.local)) x.reg = 1;
+  }
+  delete out.via;
+  for (const x of out.exports) { if (x.k !== 'reexport') x.u = x.reg ? 0 : x.local ? refs.get(x.local) || 0 : 0; delete x.local; }
   if (extra?.tags.size) out.tags = [...extra.tags].filter((t) => !importedAs.has(t) && !locals.has(t));
   if (wantFree) out.free = [...refs.keys()].filter((r) => !importedAs.has(r) && !locals.has(r));
   if (tok) out.fp = fingerprints(text, tok, (l) => importLines.has(l));

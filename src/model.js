@@ -77,6 +77,7 @@ export class Model {
       exports, local, members: all.reduce((n, i) => n + (this.judged(i) ? this.facts[i].members.filter((m) => m.v === 'none').length : 0), 0),
       dupes: dup.length, dupLines: dup.reduce((n, c) => n + c.extra, 0),
       cycles: t.cycles.filter(own).length, mutual: t.mutual.length, borders: t.borders.length, broken: t.broken.length, sameName: t.sameName.filter((x) => !x.types).length, twins: t.twins.length, hubs: t.hubs.length,
+      ...(this.wiring ? { wired: this.wiring.kinds, spare: this.wiring.spare.length, silent: this.wiring.silent.length, repeated: this.wiring.twice.length, unimported: this.wiring.lost.length } : {}),
       packages: this.packages.packages.length, unusedPackages: this.packages.packages.filter((p) => p.state === 'unused' || p.state === 'dead').length, ghosts: this.packages.ghosts.length, samePackages: this.packages.twins.length,
       unread: this.facts.filter((f) => f.broken).length,
       languages: Object.entries(this.code.reduce((m, f) => { const e = f.endsWith('.blade.php') ? 'blade' : f.slice(f.lastIndexOf('.') + 1); m[e] = (m[e] || 0) + 1; return m; }, {})).sort((a, b) => b[1] - a[1]).slice(0, 6),
@@ -165,7 +166,7 @@ export class Model {
       if (ga && gb) continue;
       if (this.g.entry[l.f]?.kind === 'config' && a !== undefined && this.g.entry[l.t]?.kind === 'config') continue; // shared settings are not how the app is built
       if (this.isTest(l.f) && !onlyTests.has(a)) continue;
-      if (!gb) { if (!into.has(b)) into.set(b, new Set()); into.get(b).add(l.f); }
+      if (!gb && !l.rg) { if (!into.has(b)) into.set(b, new Set()); into.get(b).add(l.f); }
       if (!ga) { if (!from.has(a)) from.set(a, new Set()); from.get(a).add(l.t); }
       if (ga) ghosts.set(a, (ghosts.get(a) || 0) + 1);
       if (gb) ghosts.set(b, (ghosts.get(b) || 0) + 1);
@@ -189,7 +190,7 @@ export class Model {
   fileFlags(i) { const e = this.g.entry[i]; return { entry: e ? e.kind : undefined, why: e?.why, barrel: this.facts[i].barrel || undefined, gen: this.facts[i].gen, lines: this.facts[i].lines }; }
 
   /* ---------- one place ---------- */
-  link(l, side) { const i = side === 'in' ? l.f : l.t; return { p: this.code[i], l: l.l, n: l.n, k: l.k, ...(l.ty ? { ty: 1 } : {}), ...(l.via !== undefined ? { via: this.code[l.via] } : {}), ...(side === 'in' ? { st: this.g.status[i], test: this.isTest(i) || undefined } : {}) }; }
+  link(l, side) { const i = side === 'in' ? l.f : l.t; return { p: this.code[i], l: l.l, n: l.n, k: l.k, ...(l.ty ? { ty: 1 } : {}), ...(l.via !== undefined ? { via: this.code[l.via] } : {}), ...(l.rg ? { rg: 1 } : {}), ...(l.h ? { h: l.h } : {}), ...(side === 'in' ? { st: this.g.status[i], test: this.isTest(i) || undefined } : {}) }; }
 
   file(path) {
     const i = this.id(path), f = this.facts[i], e = this.g.entry[i];
@@ -249,7 +250,7 @@ export class Model {
   /** What would feel a change here: everything that depends on it, directly or not. */
   impact(ids) {
     const start = new Set(ids), seen = new Set(ids), q = [...ids];
-    while (q.length) for (const l of this.inn[q.pop()]) if (!seen.has(l.f)) { seen.add(l.f); q.push(l.f); }
+    while (q.length) for (const l of this.inn[q.pop()]) if (!l.rg && !seen.has(l.f)) { seen.add(l.f); q.push(l.f); } // a module that only lists a class does not break with it
     let files = 0, tests = 0;
     const mods = new Map();
     for (const i of seen) { if (start.has(i)) continue; if (this.isTest(i)) { tests++; continue; } files++; const m = this.modules.of[i]; mods.set(m, (mods.get(m) || 0) + 1); }
@@ -261,7 +262,7 @@ export class Model {
   chain(i) {
     if (!this.parents) {
       this.parents = new Int32Array(this.code.length).fill(-2);
-      const walkFrom = (roots) => { const q = roots.filter((r) => this.parents[r] === -2); q.forEach((r) => { this.parents[r] = -1; }); for (let k = 0; k < q.length; k++) for (const l of this.out[q[k]]) if (this.parents[l.t] === -2) { this.parents[l.t] = q[k]; q.push(l.t); } };
+      const walkFrom = (roots) => { const q = roots.filter((r) => this.parents[r] === -2); q.forEach((r) => { this.parents[r] = -1; }); for (let k = 0; k < q.length; k++) for (const l of this.out[q[k]]) if (!l.rg && this.parents[l.t] === -2) { this.parents[l.t] = q[k]; q.push(l.t); } };
       const roots = this.g.entry.map((e, k) => [e, k]).filter(([e]) => e);
       walkFrom(roots.filter(([e]) => ['app', 'framework', 'public'].includes(e.kind)).map(([, k]) => k));
       walkFrom(roots.filter(([e]) => !testy(e)).map(([, k]) => k));
@@ -275,17 +276,17 @@ export class Model {
 
   /** Shortest way from one place to another, following real use. */
   trace(a, b) {
-    const go = (from, to) => {
+    const go = (from, to, any = false) => {
       const goal = new Set(this.filesOf(to)), prev = new Map(this.filesOf(from).filter((i) => !goal.has(i)).map((i) => [i, null])), q = [...prev.keys()];
       for (let k = 0; k < q.length; k++) for (const l of this.out[q[k]]) {
-        if (prev.has(l.t)) continue;
+        if (prev.has(l.t) || (l.rg && !any)) continue;
         prev.set(l.t, l);
         if (goal.has(l.t)) { const p = []; for (let x = l; x; x = prev.get(x.f)) p.unshift({ from: this.code[x.f], to: this.code[x.t], n: x.n.slice(0, 8), l: x.l, k: x.k, ...(x.via !== undefined ? { via: this.code[x.via] } : {}) }); return p; }
         q.push(l.t);
       }
       return null;
     };
-    return { a: { key: a, name: this.name(a) }, b: { key: b, name: this.name(b) }, there: go(a, b), back: go(b, a) };
+    return { a: { key: a, name: this.name(a) }, b: { key: b, name: this.name(b) }, there: go(a, b) || go(a, b, true), back: go(b, a) || go(b, a, true) };
   }
 
   search(q, limit = 40) {
@@ -309,7 +310,7 @@ export class Model {
     this.modules.of.forEach((k, i) => push(ids, k, i));
     this.rows = this.modules.list.filter((m) => ids.has(m.key)).map((m) => {
       const list = ids.get(m.key), set = new Set(list), into = new Set(), from = new Set(), mods = new Set();
-      for (const i of list) { for (const l of this.inn[i]) if (!set.has(l.f) && !this.isTest(l.f)) { into.add(l.f); mods.add(this.modules.of[l.f]); } if (!this.isTest(i)) for (const l of this.out[i]) if (!set.has(l.t)) from.add(this.modules.of[l.t]); }
+      for (const i of list) { for (const l of this.inn[i]) if (!l.rg && !set.has(l.f) && !this.isTest(l.f)) { into.add(l.f); mods.add(this.modules.of[l.f]); } if (!this.isTest(i)) for (const l of this.out[i]) if (!set.has(l.t)) from.add(this.modules.of[l.t]); }
       return { key: m.key, name: this.name(m.key), path: m.key.slice(2), unit: this.name(`u:${m.unit}`), in: into.size, inModules: mods.size, out: from.size, reach: this.impact(list).pct, ...pickStats(this.stats(list)) };
     }).filter((r) => r.files > r.tests).sort((a, b) => b.in - a.in);
     return this.rows;
@@ -323,7 +324,7 @@ export class Model {
     const collect = (i) => { const tail = [], q = [i]; seen.add(i); while (q.length) for (const l of this.out[q.pop()]) if (set.has(l.t) && !seen.has(l.t)) { seen.add(l.t); tail.push(l.t); q.push(l.t); } return tail; };
     const roots = dead.filter((i) => !this.inn[i].some((l) => set.has(l.f)));
     for (const i of [...roots, ...dead]) if (!seen.has(i)) { const tail = collect(i); islands.push({ i, tail }); }
-    const row = ({ i, tail }) => ({ p: this.code[i], lines: this.facts[i].lines, all: tail.reduce((n, t) => n + this.facts[t].lines, this.facts[i].lines), tail: tail.map((t) => this.code[t]), maybe: this.sure[i]?.maybe, family: this.sure[i]?.key, barrel: this.barrelOf(i), tested: this.inn[i].some((l) => this.isTest(l.f)) || undefined });
+    const row = ({ i, tail }) => ({ p: this.code[i], lines: this.facts[i].lines, all: tail.reduce((n, t) => n + this.facts[t].lines, this.facts[i].lines), tail: tail.map((t) => this.code[t]), maybe: this.sure[i]?.maybe, family: this.sure[i]?.key, barrel: this.barrelOf(i), reg: this.registeredIn(i), tested: this.inn[i].some((l) => this.isTest(l.f)) || undefined });
     const rows = islands.map(row).sort((a, b) => b.all - a.all);
     const families = new Map();
     for (const r of rows.filter((x) => x.maybe === 'family')) push(families, r.family, r);
@@ -335,10 +336,13 @@ export class Model {
       files: rows.filter((r) => !r.maybe).slice(0, 1500), fileCount: rows.filter((r) => !r.maybe).reduce((n, r) => n + 1 + r.tail.length, 0),
       maybe: rows.filter((r) => r.maybe && r.maybe !== 'family').slice(0, 500), families: [...families].map(([key, list]) => ({ key, count: list.length, lines: list.reduce((n, r) => n + r.all, 0), list: list.slice(0, 300) })).sort((a, b) => b.count - a.count),
       exports: exports.sort((a, b) => b.n.length - a.n.length).slice(0, 1500), members: members.sort((a, b) => b.n.length - a.n.length).slice(0, 600), tests: tests.slice(0, 600), testCount: tests.length,
+      spare: (this.wiring?.spare || []).slice(0, 1500), silent: (this.wiring?.silent || []).slice(0, 1500),
       packages: this.packages.packages.filter((p) => p.state === 'unused' || p.state === 'dead').map((p) => ({ name: p.name, manager: p.manager, in: p.in, state: p.state, prod: p.prod })), keep: this.keep,
     };
     return this.cleaned;
   }
+  /** The modules that list it although nothing asks for it. */
+  registeredIn(i) { const l = this.inn[i].filter((x) => x.rg && this.g.status[x.f] === 'live').slice(0, 8).map((x) => ({ p: this.code[x.f], l: x.l })); return l.length ? l : undefined; }
   /** The index file that still re-exports it: the reason other tools count it as used. */
   barrelOf(i) { const b = this.g.passes.find((p) => p.t === i && this.g.status[p.f] !== 'dead'); return b && this.code[b.f]; }
 
@@ -351,6 +355,7 @@ export class Model {
   knots() {
     const t = this.tangles, P = (i) => this.code[i];
     return {
+      repeated: (this.wiring?.twice || []).slice(0, 400), unimported: (this.wiring?.lost || []).slice(0, 400),
       cycles: t.cycles.slice(0, 300).map((c, at) => ({ id: at, size: c.size, cut: c.cut, test: c.test, steps: c.steps.map((s) => ({ from: P(s.f), to: P(s.t), l: s.l, n: s.n, k: s.k, onlyTypes: s.onlyTypes || undefined })), hubs: c.hubs.map((h) => ({ p: P(h.f), in: h.in, barrel: h.barrel || undefined })), files: c.files.slice(0, 100).map(P) })), cycleCount: t.cycles.length,
       mutual: t.mutual.slice(0, 200).map((m) => this.mutualRow(m)), mutualCount: t.mutual.length,
       borders: t.borders.slice(0, 200).map((b) => ({ kind: b.kind, a: { key: `u:${b.a}`, name: this.name(`u:${b.a}`) }, b: { key: `u:${b.b}`, name: this.name(`u:${b.b}`) }, count: b.count, at: b.at.map((x) => ({ from: P(x.f), to: P(x.t), l: x.l, s: x.s })) })), borderCount: t.borders.length,

@@ -160,14 +160,14 @@ export class Resolver {
     }
     if (s.startsWith('#')) { const f = this.exportsOf(unit, s, 'imports'); if (f) return { file: f }; }
     if (BUILTIN.has(s) && !unit.deps?.[s]) return { builtin: 1 };
-    let hinted = false;
+    let hinted = false; // a path that should have led somewhere, and where
     for (let d = dir; ; d = dirOf(d)) {
       const c = this.configs.get(d);
       if (c?.paths) {
         const hits = c.paths.map(([k, v]) => { const i = k.indexOf('*'); if (i < 0) return k === s ? [k.length + 1000, v, ''] : null; const a = k.slice(0, i), b = k.slice(i + 1); return s.startsWith(a) && s.endsWith(b) && s.length >= a.length + b.length ? [a.length, v, s.slice(a.length, s.length - b.length), k] : null; }).filter(Boolean).sort((x, y) => y[0] - x[0]);
         for (const [, v, rest, k] of hits) {
           for (const t of v) { const p = t.replaceAll('*', rest), f = this.file(p) || this.file(p.replace(BUILD_DIRS, 'src/')); if (f) return { file: f }; }
-          if (k !== '*' && !v.every((t) => t.includes('node_modules'))) hinted = true;
+          if (k !== '*' && !v.every((t) => t.includes('node_modules'))) hinted ||= v[0].replaceAll('*', rest);
         }
       }
       if (c?.base !== undefined) { const f = this.file(join(c.base, s)); if (f) return { file: f }; }
@@ -193,7 +193,7 @@ export class Resolver {
       for (const r of roots) { const f = this.file(norm(join(join(unit.dir, r), home[2]))); if (f) return { file: f }; }
       if (['@', '~', '$lib', '~~', '@@'].includes(home[1])) return { missing: s };
     }
-    if (hinted && !unit.all?.[name]) return { missing: s };
+    if (hinted && !unit.all?.[name]) return { missing: typeof hinted === 'string' ? hinted : s };
     if (BUILTIN.has(name) && !unit.all?.[name]) return { builtin: 1 };
     if (!/^(@[\w.~-]+\/)?[\w.~-]+$/.test(name)) return { virtual: 1 };
     return { pkg: name };

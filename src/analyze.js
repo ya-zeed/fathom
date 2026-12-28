@@ -12,6 +12,7 @@ import { findModules } from './scan/modules.js';
 import { findClones } from './scan/clones.js';
 import { readPackages } from './scan/packages.js';
 import { findTangles } from './scan/tangles.js';
+import { wiringFindings } from './scan/wiring.js';
 import { Model } from './model.js';
 import { baseOf, dirOf, globRe, push, under } from './util.js';
 
@@ -38,7 +39,7 @@ export async function analyze(project, progress = () => {}, keep = []) {
   const entries = await findEntries({ root, files, code, facts, units, unitOf, resolver });
   if (keep.length) { const res = keep.map((k) => (/[*?{]/.test(k) ? globRe(k) : null)); code.forEach((f) => { if (!entries.has(f) && keep.some((k, i) => (res[i] ? res[i].test(f) : under(f, k)))) entries.set(f, { kind: 'script', why: 'kept' }); }); }
   const composer = await readComposer(root, files);
-  const g = await link({ root, code, facts, units, unitOf, resolver, entries, composer });
+  const g = await link({ root, files, code, facts, units, unitOf, resolver, entries, composer });
   judge({ facts, status: g.status, entry: g.entry, mentions, known: g.known });
   const modules = findModules(code, units, unitOf);
 
@@ -49,7 +50,11 @@ export async function analyze(project, progress = () => {}, keep = []) {
   const tangles = findTangles({ code, facts, units, unitOf, imports: g.imports, links: g.links, broken: g.broken, entry: g.entry, modules, status: g.status });
   const packages = await readPackages({ root, files, code, units, unitOf, external: g.external, status: g.status, isTest: (i) => isTest(code[i]), composer });
 
-  return new Model({ scan: project.id, project: { name: project.name, path: project.path, root }, at: new Date().toISOString(), took: Date.now() - started, code, facts, units, unitOf, g, modules, clones, tangles, packages, sure: families(code, g, facts), keep, allFiles: files });
+  const wiring = wiringFindings(g.wires, { code, facts, links: g.links, status: g.status, isTest: (i) => Boolean(g.isTestKind(g.entry[i])) });
+  delete g.wires;
+  for (const f of facts) { delete f.ng; delete f.lists; delete f.binds; }
+
+  return new Model({ scan: project.id, project: { name: project.name, path: project.path, root }, at: new Date().toISOString(), took: Date.now() - started, code, facts, units, unitOf, g, modules, clones, tangles, packages, wiring, sure: families(code, g, facts), keep, allFiles: files });
 }
 
 /**
