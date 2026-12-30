@@ -1,3 +1,5 @@
+import { findingText, outKind, sentence, verdict } from '../public/access-words.js';
+
 /** The findings as one Markdown file, to keep or to hand to someone. */
 export function markdownReport(m, lang) {
   const L = (ar, en) => (lang === 'ar' ? ar : en), t = m.total, c = m.clean(), k = m.knots(), d = m.dupes({ limit: 60 }), p = m.packs(), out = [];
@@ -22,5 +24,17 @@ export function markdownReport(m, lang) {
   if (k.unimported.length) { sub(L('في القالب وما هو مستورد', 'In a template but not imported')); list(k.unimported, 60, (x) => `\`${x.sel}\`: \`${x.h || x.p}\``); }
   sub(L('نفس الاسم لأكثر من شيء', 'One name, several things')); list(k.sameName.filter((x) => !x.types), 60, (x) => `\`${x.name}\`: ${x.at.slice(0, 5).map((a) => `\`${a.p}\``).join(', ')}`);
   sub(L('مستوردة وما هي مكتوبة في package.json', 'Imported but not declared')); list(p.ghosts, 60, (x) => `\`${x.name}\` (${x.count})`);
+  const a = m.access;
+  if (a?.routes.length) {
+    head(L('مين يدخل (NestJS)', 'Who gets in (NestJS)'));
+    out.push(L(`${a.total.routes} راوت: ${a.total.closed} محمي، ${a.total.open} مفتوح (${a.total.marked} منها بقصد)، ${a.total.unsure} ما نقدر نجزم.`, `${a.total.routes} routes: ${a.total.closed} protected, ${a.total.open} open (${a.total.marked} on purpose), ${a.total.unsure} not sure.`), '');
+    sub(L('مشاكل', 'Problems')); list(a.findings, 200, (f) => { const t = findingText(f, L); return `**${t.title}**${f.p ? ` (\`${f.p}:${f.l}\`)` : ''}: ${t.text}${f.routes.length ? ` ${f.routes.slice(0, 10).map((i) => `\`${a.routes[i].method} ${a.routes[i].path}\``).join(', ')}` : ''}`; });
+    const go = m.outgoing(), come = m.incoming();
+    sub(L('وش يدخل', 'What comes in')); list(come.inputs, 200, (x) => { const s = come.shapes[x.ref]; return `\`${s?.name || '{ … }'}\`${x.unchecked ? ` **${L('ما ينفحص', 'unchecked')}**` : ''} (${x.routes.length}): ${s?.fields.map((f) => `\`${f.n}${f.opt ? '?' : ''}\``).join(', ')}`; });
+    sub(L('وش يرجع للعميل', 'What goes back')); list(go.answers.filter((x) => go.shapes[x.ref]?.name), 200, (x) => { const s = go.shapes[x.ref]; return `\`${s.name}\`${x.leaks.length ? ` **${L('يطلع', 'leaves')}: ${x.leaks.join(', ')}**` : ''} (${x.routes.length}): ${s.fields.map((f) => `\`${f.n}\``).join(', ')}`; });
+    sub(L('وش يطلع لغيره', 'What is sent to others')); list(go.to, 300, (x) => `${outKind(x.kind, L)}: \`${x.n}\`${x.what ? ` (${x.what})` : ''}${x.to ? ` → \`${x.to}\`` : ''} \`${x.p}:${x.l}\``);
+    sub(L('الراوتات', 'Routes'));
+    out.push(`| ${L('الراوت', 'Route')} | ${L('مين يدخل', 'Who')} | ${L('الشرح', 'In words')} |`, '|---|---|---|', ...a.routes.slice(0, 1000).map((r) => `| \`${r.method} ${r.path}\` | ${verdict(r, L).text} | ${sentence(r, L).replaceAll('|', '\\|')} |`), '');
+  }
   return out.join('\n');
 }

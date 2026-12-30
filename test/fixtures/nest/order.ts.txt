@@ -1,0 +1,8 @@
+import { Controller, Get, Module, UseGuards } from '@nestjs/common';
+import { APP_GUARD, NestFactory } from '@nestjs/core';
+import { AuthGuard } from '@nestjs/passport';
+import { JwtStrategy, Role, Roles, RolesGuard } from './auth';
+@UseGuards(AuthGuard('jwt')) @Controller('o') export class OController { @Get('any') any() { return 1; } @Roles(Role.Admin) @Get('admin') admin() { return 1; } }
+@Controller('n') export class NController { @Roles(Role.Admin) @Get('admin') admin() { return 1; } @Get('open') open() { return 1; } }
+@Module({ controllers: [OController, NController], providers: [JwtStrategy, { provide: APP_GUARD, useClass: RolesGuard }] }) export class OrderModule {}
+export async function order() { const app = await NestFactory.create(OrderModule, { logger: false }); await app.listen(4103); return app; }

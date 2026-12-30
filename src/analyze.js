@@ -13,6 +13,7 @@ import { findClones } from './scan/clones.js';
 import { readPackages } from './scan/packages.js';
 import { findTangles } from './scan/tangles.js';
 import { wiringFindings } from './scan/wiring.js';
+import { readAccess } from './scan/nest/access.js';
 import { Model } from './model.js';
 import { baseOf, dirOf, globRe, push, under } from './util.js';
 
@@ -43,6 +44,10 @@ export async function analyze(project, progress = () => {}, keep = []) {
   judge({ facts, status: g.status, entry: g.entry, mentions, known: g.known });
   const modules = findModules(code, units, unitOf);
 
+  progress({ step: 'access' });
+  const started2 = Date.now(), access = await readAccess({ root, files, code, resolver, units, unitOf, facts, status: g.status, isTest: (i) => Boolean(g.isTestKind(g.entry[i])) });
+  if (access) access.took = Date.now() - started2;
+
   progress({ step: 'compare' });
   await new Promise((r) => setImmediate(r));
   const clones = findClones({ code, facts, entry: g.entry });
@@ -54,7 +59,7 @@ export async function analyze(project, progress = () => {}, keep = []) {
   delete g.wires;
   for (const f of facts) { delete f.ng; delete f.lists; delete f.binds; }
 
-  return new Model({ scan: project.id, project: { name: project.name, path: project.path, root }, at: new Date().toISOString(), took: Date.now() - started, code, facts, units, unitOf, g, modules, clones, tangles, packages, wiring, sure: families(code, g, facts), keep, allFiles: files });
+  return new Model({ scan: project.id, project: { name: project.name, path: project.path, root }, at: new Date().toISOString(), took: Date.now() - started, code, facts, units, unitOf, g, modules, clones, tangles, packages, wiring, access, sure: families(code, g, facts), keep, allFiles: files });
 }
 
 /**

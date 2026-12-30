@@ -1,0 +1,114 @@
+import { Injectable, CanActivate, ExecutionContext, SetMetadata, UseGuards, applyDecorators, UnauthorizedException, ForbiddenException, createParamDecorator, mixin, NestMiddleware } from '@nestjs/common';
+import { Reflector } from '@nestjs/core';
+import { AuthGuard, PassportStrategy } from '@nestjs/passport';
+import { ExtractJwt, Strategy } from 'passport-jwt';
+import { Strategy as Anonymous } from 'passport-anonymous';
+import { JwtService } from '@nestjs/jwt';
+import * as jwt from 'jsonwebtoken';
+import * as crypto from 'crypto';
+
+export enum Role { User = 'user', Admin = 'admin' }
+export enum Level { Low, High }
+export const ROLES_KEY = 'roles';
+export const Roles = (...roles: Role[]) => SetMetadata(ROLES_KEY, roles);
+export const Public = (on = true) => SetMetadata('isPublic', on);
+export const Perm = Reflector.createDecorator<string[]>();
+export const Options = (o: { open?: boolean; role?: Role } = {}) => SetMetadata('options', o);
+export const RawRoles = (...roles: Role[]) => (t: any, k?: any, d?: any) => { Reflect.defineMetadata(ROLES_KEY, roles, d ? d.value : t); return d ?? t; };
+export const CurrentUser = createParamDecorator((_: unknown, c: ExecutionContext) => c.switchToHttp().getRequest().user);
+
+@Injectable() export class JwtStrategy extends PassportStrategy(Strategy) {
+  constructor() { super({ jwtFromRequest: ExtractJwt.fromAuthHeaderAsBearerToken(), ignoreExpiration: false, secretOrKey: process.env.JWT_SECRET || 's' }); }
+  validate(p: any) { return p; }
+}
+@Injectable() export class AnonStrategy extends PassportStrategy(Anonymous, 'anonymous') { constructor() { super(); } validate() { return true; } }
+
+@Injectable() export class GlobalAuth extends AuthGuard('jwt') {
+  constructor(private reflector: Reflector) { super(); }
+  canActivate(c: ExecutionContext) {
+    const isPublic = this.reflector.getAllAndOverride<boolean>('isPublic', [c.getHandler(), c.getClass()]);
+    if (isPublic) return true;
+    return super.canActivate(c);
+  }
+}
+@Injectable() export class OptionalJwt extends AuthGuard('jwt') { handleRequest(err: any, user: any) { return user || null; } }
+@Injectable() export class StrictJwt extends AuthGuard('jwt') { handleRequest(err: any, user: any) { if (err || !user) throw err || new UnauthorizedException(); return user; } }
+
+@Injectable() export class RolesGuard implements CanActivate {
+  constructor(private reflector: Reflector) {}
+  canActivate(c: ExecutionContext): boolean {
+    const need = this.reflector.getAllAndOverride<Role[]>(ROLES_KEY, [c.getHandler(), c.getClass()]);
+    if (!need) return true;
+    const { user } = c.switchToHttp().getRequest();
+    return need.some((r) => user?.role === r);
+  }
+}
+@Injectable() export class HandlerRoles implements CanActivate {
+  constructor(private reflector: Reflector) {}
+  canActivate(c: ExecutionContext): boolean {
+    const need = this.reflector.get<Role[]>(ROLES_KEY, c.getHandler());
+    if (!need || need.length === 0) return true;
+    return need.includes(c.switchToHttp().getRequest().user.role);
+  }
+}
+@Injectable() export class PermGuard implements CanActivate {
+  constructor(private reflector: Reflector) {}
+  canActivate(c: ExecutionContext) {
+    const perms = this.reflector.get(Perm, c.getHandler()) ?? [];
+    const user = c.switchToHttp().getRequest().user;
+    return perms.every((p) => user?.perms?.includes(p));
+  }
+}
+@Injectable() export class Tokens {
+  constructor(private jwt: JwtService) {}
+  async read(req: any) { const [, t] = (req.headers.authorization || '').split(' '); if (!t) throw new UnauthorizedException(); return this.check(t); }
+  private check(t: string) { return this.jwt.verifyAsync(t, { secret: 's' }); }
+}
+@Injectable() export class OptionsGuard implements CanActivate {
+  constructor(private reflector: Reflector, private tokens: Tokens) {}
+  async canActivate(c: ExecutionContext) {
+    const o = { open: false, ...this.reflector.get('options', c.getHandler()) };
+    const req = c.switchToHttp().getRequest();
+    if (!o.open) { req.user = await this.tokens.read(req); if (o.role && req.user.role !== o.role) throw new ForbiddenException(); }
+    return true;
+  }
+}
+@Injectable() export class Swallows implements CanActivate {
+  constructor(private jwt: JwtService) {}
+  async canActivate(c: ExecutionContext) { const req = c.switchToHttp().getRequest(); try { req.user = await this.jwt.verifyAsync(req.headers.authorization?.slice(7), { secret: 's' }); } catch { req.user = null; } return true; }
+}
+@Injectable() export class Rethrows implements CanActivate {
+  constructor(private jwt: JwtService) {}
+  async canActivate(c: ExecutionContext) { const req = c.switchToHttp().getRequest(); try { req.user = await this.jwt.verifyAsync(req.headers.authorization?.slice(7), { secret: 's' }); } catch { throw new UnauthorizedException(); } return true; }
+}
+@Injectable() export class NoCatch implements CanActivate {
+  constructor(private jwt: JwtService) {}
+  async canActivate(c: ExecutionContext) { const req = c.switchToHttp().getRequest(); req['user'] = await this.jwt.verifyAsync(String(req.headers.authorization).slice(7), { secret: 's' }); return true; }
+}
+@Injectable() export class CatchThenAsk implements CanActivate {
+  canActivate(c: ExecutionContext) { const req = c.switchToHttp().getRequest(); let u: any = null; try { u = jwt.verify(String(req.headers.authorization).slice(7), 's'); } catch (e) { /* no token */ } return !!u; }
+}
+@Injectable() export class DecodeOnly implements CanActivate {
+  canActivate(c: ExecutionContext) { const p = jwt.decode(String(c.switchToHttp().getRequest().headers.authorization).slice(7)) as any; if (!p) throw new UnauthorizedException(); return true; }
+}
+@Injectable() export class Todo implements CanActivate { canActivate() { return true; } }
+@Injectable() export class Never implements CanActivate { canActivate() { return false; } }
+@Injectable() export class CertGuard implements CanActivate {
+  canActivate(c: ExecutionContext) { const h = c.switchToHttp().getRequest().headers; if (h['x-ssl-client-verify'] !== 'SUCCESS') throw new ForbiddenException('certificate'); return true; }
+}
+export class KeyGuard implements CanActivate { constructor(private readonly header: string) {} canActivate(c: ExecutionContext) { return c.switchToHttp().getRequest().header(this.header) === 'k'; } }
+export class HmacGuard implements CanActivate {
+  canActivate(c: ExecutionContext) { const r = c.switchToHttp().getRequest(), sum = crypto.createHmac('sha256', 's').update('x').digest('hex'); return r.headers['x-signature'] === sum; }
+}
+export const NeedRole = (role: Role) => { class Mixed extends AuthGuard('jwt') { async canActivate(c: ExecutionContext) { await super.canActivate(c); return c.switchToHttp().getRequest().user?.role === role; } } return mixin(Mixed); };
+@Injectable() export class SwitchGuard implements CanActivate {
+  canActivate(c: ExecutionContext) { switch (c.switchToHttp().getRequest().headers['x-api-key']) { case 'a': case 'b': return true; default: return false; } }
+}
+@Injectable() export class ArrowGuard implements CanActivate { canActivate = (c: ExecutionContext) => { const isPublic = Reflect.getMetadata('isPublic', c.getHandler()); return isPublic || Boolean(c.switchToHttp().getRequest().headers['x-api-key']); }; }
+
+export function Auth(...roles: Role[]) { return applyDecorators(Roles(...roles), UseGuards(StrictJwt, RolesGuard)); }
+export const AuthIf = (o: { role?: Role; guest?: boolean } = {}) => { const list: any[] = []; if (!o.guest) list.push(UseGuards(StrictJwt)); if (o.role) { list.push(SetMetadata(ROLES_KEY, [o.role])); list.push(UseGuards(RolesGuard)); } return applyDecorators(...list, SetMetadata('x', 1)); };
+
+@Injectable() export class NeedToken implements NestMiddleware { use(req: any, res: any, next: any) { try { req.user = jwt.verify(String(req.headers.authorization).slice(7), 's'); } catch { return res.status(401).json({}); } next(); } }
+@Injectable() export class Peek implements NestMiddleware { use(req: any, _res: any, next: () => void) { try { req.user = jwt.verify(String(req.headers.authorization).slice(7), 's'); } catch {} next(); } }
+export function logger(_req: any, _res: any, next: () => void) { next(); }

@@ -1,0 +1,21 @@
+{
+  "GET /io/raw/:id": [{"status":200,"keys":["id","email","password"]},{"status":400,"keys":["message","error","statusCode"],"msg":"Validation failed (numeric string is expected)"},{"status":404,"keys":["message","error","statusCode"],"msg":"No such user"}],
+  "GET /io/entity/:id": [{"status":200,"keys":["id","email","password"]},{"status":404,"keys":["message","error","statusCode"],"msg":"No such user"}],
+  "GET /io/safe/:id": [{"status":200,"keys":["id","email"]}],
+  "GET /io/literal/:id": [{"status":200,"keys":["id","email","at"]}],
+  "GET /io/strict/:id": [{"status":200,"keys":["id","email"]}],
+  "GET /io/wrapped": [{"status":200,"keys":["data","ok"],"inner":["items","total"]},{"status":400,"keys":["message","error","statusCode"],"msg":["page must be an integer number"]}],
+  "POST /io/users": [{"status":201,"keys":["id","email","plan"]},{"status":400,"keys":["message","error","statusCode"],"msg":["password must be longer than or equal to 8 characters"]},{"status":409,"keys":["message","error","statusCode"],"msg":"Email is taken"}],
+  "PATCH /io/users/:id": [{"status":200,"keys":["id","nick"]},{"status":400,"keys":["message","error","statusCode"],"msg":["nick must be shorter than or equal to 20 characters","nick must be a string"]}],
+  "POST /io/login": [{"status":200,"keys":["token"],"cookie":"session=x; Path=/; HttpOnly; SameSite=Lax"},{"status":400,"keys":["message","error","statusCode"],"msg":["email must be an email","password must be longer than or equal to 8 characters","password must be a string"]}],
+  "DELETE /io/users/:id": [{"status":204,"keys":[]}],
+  "GET /io/header": [{"status":200,"keys":["trace"],"cache":"no-store"},{"status":412,"keys":["statusCode","message"],"msg":"Trace is missing","cache":"no-store"}],
+  "GET /io/old": [{"status":301,"keys":[],"to":"/io/header"}],
+  "GET /io/go": [{"status":302,"keys":[],"to":"https://else.where/"}],
+  "GET /io/manual": [{"status":202,"keys":["ua"]}],
+  "GET /io/defaults": [{"status":200,"keys":["limit"]}],
+  "POST /io/loose": [{"status":201,"keys":["got"]}],
+  "POST /io/half": [{"status":201,"keys":["email"]},{"status":400,"keys":["message","code"],"msg":"email please"}],
+  "POST /idle": [{"status":201,"keys":["ok","len"]}],
+  "POST /idle/on": [{"status":201,"keys":["ok"]},{"status":400,"keys":["message","error","statusCode"],"msg":["property x should not exist"]}]
+}

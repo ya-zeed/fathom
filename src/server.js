@@ -51,6 +51,12 @@ const routes = {
   'GET /api/projects/:id/dupes': about('dupes', (q) => [{ tests: q.get('tests') === '1' }]),
   'GET /api/projects/:id/knots': about('knots', () => []),
   'GET /api/projects/:id/packages': about('packs', () => []),
+  'GET /api/projects/:id/access': about('gates', () => []),
+  'GET /api/projects/:id/route': about('route', (q) => [Number(q.get('n'))]),
+  'GET /api/projects/:id/part': about('part', (q) => [Number(q.get('n'))]),
+  'GET /api/projects/:id/decorator': about('decorator', (q) => [Number(q.get('n'))]),
+  'GET /api/projects/:id/incoming': about('incoming', () => []),
+  'GET /api/projects/:id/outgoing': about('outgoing', () => []),
   'GET /api/projects/:id/source': about('source', (q) => [text(q, 'p'), Number(q.get('from')) || 1, Number(q.get('to')) || undefined]),
 };
 

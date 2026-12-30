@@ -8,7 +8,7 @@ import { grep } from './grep.js';
 import { fail } from './util.js';
 
 let model = null;
-const OPEN = new Set(['report', 'map', 'place', 'edge', 'trace', 'search', 'moduleRows', 'clean', 'dupes', 'knots', 'packs']);
+const OPEN = new Set(['report', 'map', 'place', 'edge', 'trace', 'search', 'moduleRows', 'clean', 'dupes', 'knots', 'packs', 'gates', 'route', 'part', 'decorator', 'incoming', 'outgoing']);
 
 async function source(p, from = 1, to = from + 60) {
   const i = model.id(p), root = await fs.realpath(model.project.root), full = await fs.realpath(path.join(root, model.code[i]));

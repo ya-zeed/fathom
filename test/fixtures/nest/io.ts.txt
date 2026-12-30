@@ -1,0 +1,67 @@
+import { BadRequestException, Body, ClassSerializerInterceptor, ConflictException, Controller, Delete, Get, Header, Headers, HttpCode, HttpException, HttpStatus, Injectable, Module, NotFoundException, Param, ParseIntPipe, Patch, Post, Query, Redirect, Req, Res, UseInterceptors, ValidationPipe, NestInterceptor, ExecutionContext, CallHandler, DefaultValuePipe, SerializeOptions, UsePipes } from '@nestjs/common';
+import { NestFactory } from '@nestjs/core';
+import { OmitType, PartialType, PickType, ApiProperty } from '@nestjs/swagger';
+import { Exclude, Expose, Type, plainToInstance } from 'class-transformer';
+import { IsArray, IsEmail, IsEnum, IsInt, IsOptional, IsString, MaxLength, Min, MinLength, ValidateNested } from 'class-validator';
+import { map } from 'rxjs';
+
+export enum Plan { Free = 'free', Pro = 'pro' }
+export class AddressDto { @IsString() city: string; @IsOptional() @IsString() street?: string; }
+export class CreateUserDto {
+  @IsEmail() email: string;
+  @IsString() @MinLength(8) password: string;
+  @ApiProperty({ description: 'How old they are' }) @IsOptional() @IsInt() @Min(18) age?: number;
+  @IsOptional() @IsEnum(Plan) plan?: Plan;
+  @IsOptional() @ValidateNested() @Type(() => AddressDto) address?: AddressDto;
+  role?: string;
+}
+export class UpdateUserDto extends PartialType(OmitType(CreateUserDto, ['password'] as const)) { @IsOptional() @IsString() @MaxLength(20) nick?: string; }
+export class LoginDto extends PickType(CreateUserDto, ['email', 'password'] as const) {}
+export class ListDto { @IsOptional() @Type(() => Number) @IsInt() page?: number; @IsOptional() @IsString() q?: string; }
+export class User { id: number; email: string; @Exclude() password: string; age?: number; constructor(p: Partial<User>) { Object.assign(this, p); } }
+export class Account { id: number; email: string; password: string; }
+export class PublicUser { @Expose() id: number; @Expose() email: string; }
+export interface Page<T> { items: T[]; total: number; }
+
+@Injectable() export class Store {
+  private rows: Account[] = [{ id: 1, email: 'a@b.co', password: 'hash' }];
+  find(id: number): Account | undefined { return this.rows.find((r) => r.id === id); }
+  all(): Account[] { return this.rows; }
+}
+@Injectable() export class Users {
+  constructor(private store: Store) {}
+  one(id: number) { const u = this.store.find(id); if (!u) throw new NotFoundException('No such user'); return u; }
+  entity(id: number) { return new User(this.one(id)); }
+  page(): Page<Account> { return { items: this.store.all(), total: 1 }; }
+  create(dto: CreateUserDto) { if (dto.email === 'taken@b.co') throw new ConflictException('Email is taken'); return { id: 2, email: dto.email, plan: dto.plan ?? Plan.Free }; }
+}
+@Injectable() export class Envelope implements NestInterceptor { intercept(_c: ExecutionContext, next: CallHandler) { return next.handle().pipe(map((data) => ({ data, ok: true }))); } }
+
+@Controller('io') export class IoController {
+  constructor(private users: Users) {}
+  @Get('raw/:id') raw(@Param('id', ParseIntPipe) id: number): Pick<Account, 'id' | 'email'> { return this.users.one(id); }
+  @Get('entity/:id') entity(@Param('id', ParseIntPipe) id: number) { return this.users.entity(id); }
+  @UseInterceptors(ClassSerializerInterceptor) @Get('safe/:id') safe(@Param('id', ParseIntPipe) id: number) { return this.users.entity(id); }
+  @UseInterceptors(ClassSerializerInterceptor) @Get('literal/:id') literal(@Param('id', ParseIntPipe) id: number) { const { password, ...rest } = this.users.one(id); return { ...rest, at: new Date().toISOString() }; }
+  @UseInterceptors(ClassSerializerInterceptor) @SerializeOptions({ excludeExtraneousValues: true, type: PublicUser }) @Get('strict/:id') strict(@Param('id', ParseIntPipe) id: number): PublicUser { return plainToInstance(PublicUser, this.users.one(id)); }
+  @UseInterceptors(Envelope) @Get('wrapped') wrapped(@Query() q: ListDto) { return this.users.page(); }
+  @Post('users') create(@Body() dto: CreateUserDto) { return this.users.create(dto); }
+  @Patch('users/:id') update(@Param('id', ParseIntPipe) id: number, @Body() dto: UpdateUserDto) { return { id, ...dto }; }
+  @HttpCode(HttpStatus.OK) @Post('login') login(@Body() dto: LoginDto, @Res({ passthrough: true }) res: any) { res.cookie('session', 'x', { httpOnly: true, secure: false, sameSite: 'lax' }); return { token: 't' }; }
+  @HttpCode(204) @Delete('users/:id') remove(@Param('id') _id: string) {}
+  @Header('Cache-Control', 'no-store') @Get('header') header(@Headers('x-trace') trace: string) { if (!trace) throw new HttpException('Trace is missing', HttpStatus.PRECONDITION_FAILED); return { trace }; }
+  @Redirect('/io/header', 301) @Get('old') old() {}
+  @Get('go') go(@Query('to') to: string, @Res() res: any) { return res.redirect(to); }
+  @Get('manual') manual(@Req() req: any, @Res() res: any) { res.set('X-Mode', 'manual'); res.status(202).json({ ua: req.headers['user-agent'] }); }
+  @Get('defaults') defaults(@Query('limit', new DefaultValuePipe(10), ParseIntPipe) limit: number) { return { limit }; }
+  @Post('loose') loose(@Body() body: any) { return { got: Object.keys(body) }; }
+  @Post('half') half(@Body('email') email: string) { if (!email) throw new BadRequestException({ message: 'email please', code: 7 }); return { email }; }
+}
+@Module({ controllers: [IoController], providers: [Users, Store] }) export class IoModule {}
+/* the same rules, and nobody to apply them */
+@Controller('idle') export class IdleController { @Post() add(@Body() dto: LoginDto) { return { ok: true, len: dto.password?.length ?? 0 }; } @UsePipes(new ValidationPipe({ whitelist: true, forbidNonWhitelisted: true })) @Post('on') on(@Body() dto: LoginDto) { return { ok: true }; } }
+@Module({ controllers: [IdleController] }) export class IdleModule {}
+export async function io() {
+  const app = await NestFactory.create(IoModule, { logger: false }); app.useGlobalPipes(new ValidationPipe({ whitelist: true, transform: true })); await app.listen(4104);
+  const idle = await NestFactory.create(IdleModule, { logger: false }); await idle.listen(4105);
+}

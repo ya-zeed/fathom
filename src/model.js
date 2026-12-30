@@ -78,6 +78,7 @@ export class Model {
       dupes: dup.length, dupLines: dup.reduce((n, c) => n + c.extra, 0),
       cycles: t.cycles.filter(own).length, mutual: t.mutual.length, borders: t.borders.length, broken: t.broken.length, sameName: t.sameName.filter((x) => !x.types).length, twins: t.twins.length, hubs: t.hubs.length,
       ...(this.wiring ? { wired: this.wiring.kinds, spare: this.wiring.spare.length, silent: this.wiring.silent.length, repeated: this.wiring.twice.length, unimported: this.wiring.lost.length } : {}),
+      ...(this.access?.total.routes ? { access: this.access.total } : {}),
       packages: this.packages.packages.length, unusedPackages: this.packages.packages.filter((p) => p.state === 'unused' || p.state === 'dead').length, ghosts: this.packages.ghosts.length, samePackages: this.packages.twins.length,
       unread: this.facts.filter((f) => f.broken).length,
       languages: Object.entries(this.code.reduce((m, f) => { const e = f.endsWith('.blade.php') ? 'blade' : f.slice(f.lastIndexOf('.') + 1); m[e] = (m[e] || 0) + 1; return m; }, {})).sort((a, b) => b[1] - a[1]).slice(0, 6),
@@ -363,6 +364,74 @@ export class Model {
       sameName: t.sameName.slice(0, 300).map((s) => ({ ...s, at: s.at.map((a) => ({ p: P(a.f), l: a.l, k: a.k, uses: a.uses })) })), sameNameCount: t.sameName.length,
       twins: t.twins.slice(0, 100).map((x) => x.files.map(P)), hubs: t.hubs.map((h) => ({ p: P(h.f), in: h.in, out: h.out, lines: h.lines })),
     };
+  }
+  /* ---------- who gets in (Nest) ---------- */
+  gates() {
+    if (!this.access) return null;
+    const { flow: _, shapes: __, jobs, ...a } = this.access, cap = (l, n) => l.slice(0, n);
+    return { ...a, routes: cap(a.routes, 3000).map((r) => this.routeRow(r)), steps: a.steps.map(({ story, needs, places, routes, faults, opts, ...s }) => ({ ...s, places: places.length, routes: routes.length })), decorators: cap(a.decorators, 800).map(({ at, ...d }) => d), jobs: jobs.length, errors: a.errors?.length };
+  }
+  routeRow({ steps, params, decorators, in: i, out: o, ...r }) {
+    const body = i.body?.t.ref, n = i.params.length + i.query.length + i.files.length + (i.bodyParts?.length || 0) + (body !== undefined ? this.access.shapes.get(body).fields.length : i.body ? 1 : 0);
+    return { ...r, io: { in: n, back: o.type.s, status: o.status, to: [...new Set(o.to.map((x) => x.kind))] } };
+  }
+  /** Everything about one route: who, what comes in, what goes out. */
+  route(id) {
+    const a = this.access, r = a?.routes[id];
+    if (!r) throw fail(404, 'route-not-found', String(id));
+    const refs = [r.in.body?.t.ref, ...r.in.query.map((x) => x.t.ref), ...r.in.params.map((x) => x.t.ref), ...(r.in.bodyParts || []).map((x) => x.t.ref), ...r.in.other.map((x) => x.t.ref)], back = [r.out.type.ref, r.out.real?.ref].filter((x) => x !== undefined);
+    const shapes = a.shapes.pack([...refs, ...back].filter((x) => x !== undefined)), gone = {};
+    // The same class may be read by one route and answered by another, so what stays behind belongs to the route.
+    const hide = (ref, d) => { if (ref === undefined || gone[ref] || !shapes[ref] || d > 3) return; gone[ref] = shapes[ref].fields.filter((f) => !a.flow.leaves(f, r.out)).map((f) => f.n); shapes[ref].fields.forEach((f) => hide(f.t?.ref, d + 1)); };
+    back.forEach((x) => hide(x, 0));
+    return { ...r, shapes, gone, findings: a.findings.filter((f) => f.routes.includes(r.id)).map(({ routes, ...f }) => f) };
+  }
+  /** One guard, middleware, interceptor, pipe or filter. */
+  part(id) {
+    const a = this.access, s = a?.steps[id];
+    if (!s) throw fail(404, 'part-not-found', String(id));
+    const marks = a.decorators.filter((d) => d.does?.meta?.some((m) => s.keys.some((k) => k.key === m.key || k.key.endsWith(`#${m.key}`)))).map((d) => ({ id: d.id, n: d.n, count: d.count }));
+    return { ...s, routes: s.routes.slice(0, 1500).map(([r, act, stranger]) => ({ ...this.routeRow(a.routes[r]), act, stranger })), marks, findings: a.findings.filter((f) => f.guard && f.guard === s.n && (!f.p || !s.p || f.p === s.p || /^(order|no-login)$/.test(f.k))).map(({ routes, ...f }) => ({ ...f, count: routes.length })), end: this.endOf(s) };
+  }
+  endOf(s) { const next = s.p && Math.min(...this.access.steps.filter((x) => x.p === s.p && x.l > s.l).map((x) => x.l)); return Number.isFinite(next) ? next - 1 : undefined; }
+  decorator(id) {
+    const a = this.access, d = a?.decorators[id];
+    if (!d) throw fail(404, 'decorator-not-found', String(id));
+    const at = new Map(d.at.map((x) => [`${x.p}:${x.l}`, x])), routes = a.routes.filter((r) => r.decorators.some((x) => x.id === id)).map((r) => ({ ...this.routeRow(r), with: r.decorators.find((x) => x.id === id).text })), ways = new Map();
+    for (const x of d.at) push(ways, x.x, x);
+    const parts = new Set((d.does?.guards || []).concat((d.does?.meta || []).flatMap((m) => m.readers.map((r) => r.n))));
+    return { ...d, at: undefined, places: at.size, ways: [...ways].map(([x, l]) => ({ x, n: l.length, at: l.slice(0, 60).map(({ p, l: line, of, on }) => ({ p, l: line, of, on })) })).sort((x, y) => y.n - x.n).slice(0, 200), routes: routes.slice(0, 800), parts: a.steps.filter((s) => parts.has(s.n)).map((s) => ({ id: s.id, n: s.n, kind: s.kind })), findings: a.findings.filter((f) => f.by === d.n).map(({ routes: r, ...f }) => ({ ...f, count: r.length })) };
+  }
+  /** The whole server from the outside: everything that can come in. */
+  incoming() {
+    const a = this.access;
+    if (!a) return null;
+    const shapes = new Map(), names = new Map(), files = [], raw = [], add = (t, how, r) => { if (t?.ref === undefined) return false; if (!shapes.has(t.ref)) shapes.set(t.ref, { ref: t.ref, how: new Set(), routes: [], unchecked: 0 }); const s = shapes.get(t.ref); s.how.add(how); s.routes.push(r.id); if (!r.in.check) s.unchecked++; return true; };
+    for (const r of a.routes) {
+      if (r.in.body && !add(r.in.body.t, 'body', r)) raw.push({ id: r.id, t: r.in.body.t.s });
+      r.in.query.forEach((q) => add(q.t, 'query', r));
+      for (const k of ['headers', 'cookies']) for (const x of r.in[k]) if (!x.all) { const key = `${k}.${x.n}`; if (!names.has(key)) names.set(key, { k, n: x.n, by: new Set(), routes: 0 }); const y = names.get(key); y.routes++; y.by.add(x.via && x.via !== 'code' ? x.via : '@'); }
+      if (r.in.files.length || r.in.upload) files.push({ id: r.id, ...r.in.upload });
+    }
+    const list = [...shapes.values()].map((s) => ({ ...s, how: [...s.how] })).sort((x, y) => y.routes.length - x.routes.length), count = (f) => a.routes.filter(f).length;
+    return { kinds: a.routes.reduce((m, r) => ({ ...m, [r.kind]: (m[r.kind] || 0) + 1 }), {}), body: count((r) => r.in.body), checked: count((r) => r.in.body && r.in.check), check: a.routes.find((r) => r.in.check?.at === 'global')?.in.check, inputs: list.slice(0, 400), names: [...names.values()].map((x) => ({ ...x, by: [...x.by].filter((y) => y !== '@') })).sort((x, y) => y.routes - x.routes).slice(0, 80), files, raw, jobs: a.jobs, shapes: a.shapes.pack(list.slice(0, 400).map((s) => s.ref), 1, 700), routes: this.names(a) };
+  }
+  names(a) { return a.routes.slice(0, 3000).map((r) => ({ id: r.id, method: r.method, path: r.path, state: r.state, tags: r.tags, who: r.who, marked: r.marked })); }
+  /** … and everything that can leave: answers, cookies, and what is sent to others. */
+  outgoing() {
+    const a = this.access;
+    if (!a) return null;
+    const shapes = new Map(), to = new Map(), cookies = new Map(), bare = [];
+    const send = (x, id, job) => { const k = `${x.kind} ${x.n} ${x.what || ''} ${x.to || ''} ${x.p}:${x.l}`; if (!to.has(k)) to.set(k, { ...x, takes: new Set(), routes: [], jobs: [] }); const y = to.get(k); (x.takes || []).forEach((v) => y.takes.add(v)); if (id !== undefined && !y.routes.includes(id)) y.routes.push(id); if (job && !y.jobs.includes(job)) y.jobs.push(job); };
+    for (const r of a.routes) {
+      const t = r.out.real || r.out.type;
+      if (t.ref !== undefined) { const k = t.ref; if (!shapes.has(k)) shapes.set(k, { ref: k, routes: [], leaks: new Set(), bad: [] }); const s = shapes.get(k); s.routes.push(r.id); for (const f of a.shapes.get(k).fields) if (f.mark === 'secret' && a.flow.leaves(f, r.out)) { s.leaks.add(f.n); if (s.bad.at(-1) !== r.id) s.bad.push(r.id); } } else if (r.kind === 'http' && r.out.type.how === 'none' && !r.out.manual && !r.out.redirect) bare.push(r.id);
+      r.out.to.forEach((x) => send(x, r.id));
+      for (const c of r.out.cookies) { const k = `${c.n} ${c.p}:${c.l}`; if (!cookies.has(k)) cookies.set(k, { ...c, routes: [] }); cookies.get(k).routes.push(r.id); }
+    }
+    for (const j of a.jobs) j.out.forEach((x) => send(x, undefined, j.name));
+    const list = [...shapes.values()].map((s) => ({ ...s, leaks: [...s.leaks] })).sort((x, y) => y.leaks.length - x.leaks.length || y.routes.length - x.routes.length);
+    return { answers: list.slice(0, 400), to: [...to.values()].map((x) => ({ ...x, takes: [...x.takes].slice(0, 30) })).sort((x, y) => y.routes.length - x.routes.length).slice(0, 1500), cookies: [...cookies.values()], bare, wraps: [...new Map(a.routes.flatMap((r) => r.out.wraps || []).map((w) => [w.by, w])).values()], shapes: a.shapes.pack(list.slice(0, 400).map((s) => s.ref), 1, 700), routes: this.names(a) };
   }
   packs() { return { ...this.packages, packages: this.packages.packages.map((p) => ({ ...p, at: p.at.slice(0, 60).map((x) => ({ p: this.code[x.f], l: x.l })) })), ghosts: this.packages.ghosts.map((g) => ({ ...g, at: g.at.map((x) => ({ p: this.code[x.f], l: x.l })) })) }; }
   report() { return { id: this.scan, project: { name: this.project.name, path: this.project.path }, at: this.at, took: this.took, total: this.total, units: this.real.map((u) => ({ key: `u:${u.dir}`, name: u.label, type: u.type })), keep: this.keep }; }

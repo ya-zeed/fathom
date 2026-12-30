@@ -1,0 +1,24 @@
+import { Controller, Get, Post, Module, UseGuards, VersioningType, Version, VERSION_NEUTRAL, INestApplication } from '@nestjs/common';
+import { APP_GUARD, NestFactory, Reflector } from '@nestjs/core';
+import { AuthGuard } from '@nestjs/passport';
+import { SubscribeMessage, WebSocketGateway } from '@nestjs/websockets';
+import { GlobalAuth, JwtStrategy, Public, Role, Roles, RolesGuard, CurrentUser } from './auth';
+
+@Controller('g') export class GController {
+  @Get('closed') closed() { return 1; }
+  @Public() @Get('open') open() { return 1; }
+  @Public(false) @Get('public-false') no() { return 1; }
+  @Roles(Role.Admin) @Post('admin') admin(@CurrentUser() u: any) { return u; }
+  @Version('2') @Get('v2') v2() { return 1; }
+}
+@Public() @Controller({ path: 'p', version: ['1', '3'] }) export class PController { @Get('open') open() { return 1; } @Public(false) @Get('closed') closed() { return 1; } }
+@Controller({ path: 'health', version: VERSION_NEUTRAL }) export class HealthController { @Public() @Get() ok() { return 1; } @Get('deep') deep() { return 1; } }
+@WebSocketGateway() export class Events { @SubscribeMessage('hi') hi() { return { event: 'hi', data: 1 }; } }
+@Module({ controllers: [GController, PController], providers: [JwtStrategy, { provide: APP_GUARD, useClass: GlobalAuth }, Events], exports: [] }) export class FeatureModule {}
+@Module({ imports: [FeatureModule], controllers: [HealthController] }) export class GlobalModule { static make() { return { module: GlobalModule, providers: [] }; } }
+function setup(app: INestApplication) {
+  app.setGlobalPrefix('api', { exclude: ['health'] });
+  app.enableVersioning({ type: VersioningType.URI, defaultVersion: '1' });
+  app.useGlobalGuards(new RolesGuard(app.get(Reflector)));
+}
+export async function globalApp() { const app = await NestFactory.create(GlobalModule.make(), { logger: false }); setup(app); await app.listen(4102); return app; }

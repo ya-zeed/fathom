@@ -2,13 +2,14 @@ import { L, api, applyLang, count, date, errorText, h, icon, lang, num, setLang 
 import { ask, href, meter, nav, open } from './parts.js';
 import { cleanView, dupesView, knotsView, modulesView, packagesView } from './views.js';
 import { mapView } from './canvas.js';
+import { accessPage } from './access.js';
 import { chatView } from './chat.js';
 import { inspect } from './inspector.js';
 import { finder, keyFor } from './search.js';
 import { openAdd } from './add.js';
 
 const top = document.getElementById('top'), work = document.getElementById('work'), status = document.getElementById('status');
-const VIEWS = { map: () => [L('الخريطة', 'Map'), 'map'], modules: () => [L('المديولات', 'Modules'), 'layers'], clean: () => [L('ما يُستخدم', 'Unused'), 'clean'], dupes: () => [L('المكرر', 'Duplicated'), 'copy'], knots: () => [L('اللي يلخبط', 'Tangled'), 'knot'], packages: () => [L('المكتبات', 'Packages'), 'box'], ask: () => [L('اسأل', 'Ask'), 'ask'] };
+const VIEWS = { map: () => [L('الخريطة', 'Map'), 'map'], modules: () => [L('المديولات', 'Modules'), 'layers'], access: () => ['API', 'shield'], clean: () => [L('ما يُستخدم', 'Unused'), 'clean'], dupes: () => [L('المكرر', 'Duplicated'), 'copy'], knots: () => [L('اللي يلخبط', 'Tangled'), 'knot'], packages: () => [L('المكتبات', 'Packages'), 'box'], ask: () => [L('اسأل', 'Ask'), 'ask'] };
 
 let projects = [];
 let report = null;
@@ -23,7 +24,7 @@ function drawTop() {
   top.replaceChildren(...[
     h('a.brand', { href: '#/' }, brandMark(), h('span', {}, 'fathom')),
     p && switcher(p),
-    r && h('nav.views', { 'aria-label': L('الأقسام', 'Sections') }, Object.entries(VIEWS).map(([k, f]) => h('a.btn.quiet', { href: href(k), title: f()[0], 'aria-current': k === nav.view ? 'page' : null }, icon(f()[1]), h('span', {}, f()[0])))),
+    r && h('nav.views', { 'aria-label': L('الأقسام', 'Sections') }, Object.entries(VIEWS).filter(([k]) => k !== 'access' || r.total.access).map(([k, f]) => h('a.btn.quiet', { href: href(k), title: f()[0], 'aria-current': k === nav.view ? 'page' : null }, icon(f()[1]), h('span', {}, f()[0])))),
     h('span.spacer'),
     r && finder({ placeholder: L('ابحث بالاسم  /', 'Find by name  /'), cls: '.find', pick: (x) => { location.hash = nav.view === 'ask' ? href('map', '', keyFor(x)) : open(keyFor(x)); } }),
     h('button.btn.quiet', { type: 'button', lang: lang === 'ar' ? 'en' : 'ar', onclick: () => { setLang(lang === 'ar' ? 'en' : 'ar'); shown = null; delete inspector.dataset.sel; route(); } }, icon('globe'), h('span.long', {}, lang === 'ar' ? 'English' : 'العربية')),
@@ -65,7 +66,7 @@ function drawStatus() {
   status.className = 'statusbar tone-ok';
   status.replaceChildren(...[h('i.lamp'), h('span', {}, `${count(t.files, 'file')}، ${count(t.modules, 'mod')}، ${count(t.links, 'link')}`.replaceAll('،', L('،', ','))), h('span.when', {}, `${L('آخر فحص', 'Scanned')} ${date(r.at, true)}`), h('span.spacer'),
     t.unread > 0 && h('span.small', { title: L('ملفات ما قدرنا نقراها كاملة، فنتائجها ناقصة', 'Files we could not read in full; their results are partial') }, L(`${count(t.unread, 'file')} انقرت ناقصة`, `${count(t.unread, 'file')} read in part`)),
-    tag(t.dead, 'bad', 'clean', 'files', L(`${num(t.dead)} ملف ميت`, `${num(t.dead)} dead files`)), tag(t.dupLines, 'wait', 'dupes', '', L(`${num(t.dupLines)} سطر مكرر`, `${num(t.dupLines)} duplicate lines`)), tag(t.cycles, 'wait', 'knots', 'cycles', count(t.cycles, 'cycle')), tag(t.unusedPackages, 'wait', 'packages', 'unused', L(`${count(t.unusedPackages, 'pkg')} بدون استخدام`, `${count(t.unusedPackages, 'pkg')} unused`))].filter(Boolean));
+    tag(t.access?.bad, 'bad', 'access', 'problems', L(`${num(t.access?.bad)} مشاكل في الـ API`, `${num(t.access?.bad)} API problems`)), tag(t.dead, 'bad', 'clean', 'files', L(`${num(t.dead)} ملف ميت`, `${num(t.dead)} dead files`)), tag(t.dupLines, 'wait', 'dupes', '', L(`${num(t.dupLines)} سطر مكرر`, `${num(t.dupLines)} duplicate lines`)), tag(t.cycles, 'wait', 'knots', 'cycles', count(t.cycles, 'cycle')), tag(t.unusedPackages, 'wait', 'packages', 'unused', L(`${count(t.unusedPackages, 'pkg')} بدون استخدام`, `${count(t.unusedPackages, 'pkg')} unused`))].filter(Boolean));
 }
 const stage = (...kids) => { work.className = 'workspace'; work.replaceChildren(h('div.stage', {}, kids)); };
 const center = (...kids) => stage(h('div.center', {}, h('div.card.stack', {}, kids)));
@@ -119,8 +120,8 @@ async function scanning(id, mine) {
     const job = await api(`/projects/${id}/scan`);
     if (job.state !== 'running') return job;
     const p = job.progress;
-    label.textContent = { queue: L('في الانتظار…', 'Waiting its turn…'), files: L('نعدّ الملفات…', 'Listing the files…'), read: L(`نقرا الكود: ${num(p.done || 0)} من ${num(p.total || 0)}`, `Reading the code: ${num(p.done || 0)} of ${num(p.total || 0)}`), link: L('نتبع كل استيراد لمصدره…', 'Following every import to its source…'), compare: L('ندوّر المكرر والمتشابك…', 'Looking for duplicates and tangles…') }[p.step];
-    fill.style.width = `${{ queue: 1, files: 4, read: 5 + 35 * ((p.done || 0) / (p.total || 1)), link: 55, compare: 85 }[p.step]}%`;
+    label.textContent = { queue: L('في الانتظار…', 'Waiting its turn…'), files: L('نعدّ الملفات…', 'Listing the files…'), read: L(`نقرا الكود: ${num(p.done || 0)} من ${num(p.total || 0)}`, `Reading the code: ${num(p.done || 0)} of ${num(p.total || 0)}`), link: L('نتبع كل استيراد لمصدره…', 'Following every import to its source…'), access: L('نشوف مين يدخل على كل راوت…', 'Working out who can reach each route…'), compare: L('ندوّر المكرر والمتشابك…', 'Looking for duplicates and tangles…') }[p.step];
+    fill.style.width = `${{ queue: 1, files: 4, read: 5 + 35 * ((p.done || 0) / (p.total || 1)), link: 55, access: 70, compare: 85 }[p.step]}%`;
     await new Promise((r) => setTimeout(r, 300));
   }
   return null;
@@ -166,7 +167,7 @@ async function project(id, mine) {
   if (shown !== now) {
     const draw = {
       map: async () => { map = mapView(await ask(`map?at=${encodeURIComponent(nav.at)}`)); return map.el; },
-      modules: async () => modulesView(await ask('modules')), clean: async () => cleanView(await ask('clean'), nav.at, rescan), dupes: async () => dupesView(await ask(`dupes?tests=${nav.at === 'tests' ? 1 : 0}`), nav.at), knots: async () => knotsView(await ask('knots'), nav.at), packages: async () => packagesView(await ask('packages'), nav.at),
+      modules: async () => modulesView(await ask('modules')), access: async () => accessPage(nav.at, report.at), clean: async () => cleanView(await ask('clean'), nav.at, rescan), dupes: async () => dupesView(await ask(`dupes?tests=${nav.at === 'tests' ? 1 : 0}`), nav.at), knots: async () => knotsView(await ask('knots'), nav.at), packages: async () => packagesView(await ask('packages'), nav.at),
       ask: async () => chatView(report),
     }[nav.view];
     const before = map;

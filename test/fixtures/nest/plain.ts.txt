@@ -1,0 +1,71 @@
+import { Controller, Get, Post, Put, Delete, All, Param, UseGuards, Module, MiddlewareConsumer, RequestMethod, NestModule, SetMetadata } from '@nestjs/common';
+import { JwtModule } from '@nestjs/jwt';
+import { AuthGuard } from '@nestjs/passport';
+import { NestFactory, RouterModule } from '@nestjs/core';
+import { ThrottlerGuard, ThrottlerModule } from '@nestjs/throttler';
+import * as A from './auth';
+import { Auth, AuthIf, Role, Roles } from './auth';
+
+@Controller('a') export class AController {
+  @Get('open') open() { return 1; }
+  @UseGuards(AuthGuard('jwt')) @Get('jwt') jwt() { return 1; }
+  @UseGuards(A.StrictJwt) @Get('strict') strict() { return 1; }
+  @UseGuards(A.OptionalJwt) @Get('optional') optional() { return 1; }
+  @UseGuards(AuthGuard(['jwt', 'anonymous'])) @Get('anon') anon() { return 1; }
+  @Auth(Role.Admin) @Get('auth-admin') authAdmin() { return 1; }
+  @Auth() @Get('auth-any') authAny() { return 1; }
+  @AuthIf({ role: Role.Admin }) @Get('if-admin') ifAdmin() { return 1; }
+  @AuthIf({ guest: true }) @Get('if-guest') ifGuest() { return 1; }
+  @AuthIf() @Get('if-any') ifAny() { return 1; }
+  @UseGuards(A.Swallows) @Get('swallows') swallows() { return 1; }
+  @UseGuards(A.Rethrows) @Get('rethrows') rethrows() { return 1; }
+  @UseGuards(A.NoCatch) @Get('nocatch') nocatch() { return 1; }
+  @UseGuards(A.CatchThenAsk) @Get('catch-ask') catchAsk() { return 1; }
+  @UseGuards(A.DecodeOnly) @Get('decode') decode() { return 1; }
+  @UseGuards(A.Todo) @Get('todo') todo() { return 1; }
+  @UseGuards(A.Never) @Get('never') never() { return 1; }
+  @UseGuards(A.CertGuard) @Get('cert') cert() { return 1; }
+  @UseGuards(new A.KeyGuard('x-api-key')) @Get('key') key() { return 1; }
+  @UseGuards(A.HmacGuard) @Get('hmac') hmac() { return 1; }
+  @UseGuards(A.NeedRole(Role.Admin)) @Get('mixin') mixin() { return 1; }
+  @UseGuards(A.SwitchGuard) @Get('switch') sw() { return 1; }
+  @UseGuards(A.ArrowGuard) @Get('arrow') arrow() { return 1; }
+  @UseGuards(A.ArrowGuard) @A.Public() @Get('arrow-public') arrowPublic() { return 1; }
+  @UseGuards(A.OptionsGuard) @Get('opt-none') optNone() { return 1; }
+  @UseGuards(A.OptionsGuard) @A.Options({ open: true }) @Get('opt-open') optOpen() { return 1; }
+  @UseGuards(A.OptionsGuard) @A.Options({ role: Role.Admin }) @Get('opt-admin') optAdmin() { return 1; }
+  @UseGuards(A.PermGuard) @UseGuards(AuthGuard('jwt')) @A.Perm(['cats.write']) @Get('perm') perm() { return 1; }
+  @UseGuards(AuthGuard('jwt'), A.PermGuard) @Get('perm-none') permNone() { return 1; }
+  @UseGuards(ThrottlerGuard) @Get('limit') limit() { return 1; }
+  @Roles(Role.Admin) @Get('roles-no-guard') rolesNoGuard() { return 1; }
+  @UseGuards(AuthGuard('jwt'), A.RolesGuard) @A.RawRoles(Role.Admin) @Get('raw-roles') rawRoles() { return 1; }
+  @UseGuards(A.RolesGuard) @UseGuards(AuthGuard('jwt')) @Roles(Role.Admin) @Get('stacked') stacked() { return 1; }
+}
+@Roles(Role.Admin) @UseGuards(AuthGuard('jwt'), A.HandlerRoles) @Controller('class-ignored') export class IgnoredController {
+  @Get() all() { return 1; }
+  @Roles(Role.Admin) @Get('one') one() { return 1; }
+}
+@Roles(Role.Admin) @UseGuards(AuthGuard('jwt'), A.RolesGuard) @Controller(['class', 'klass']) export class ClassController {
+  @Get() all() { return 1; }
+  @Roles(Role.User, Role.Admin) @Get(['wide', 'wider']) wide() { return 1; }
+}
+@UseGuards(AuthGuard('jwt')) export abstract class Base { @Get('base') base() { return 1; } @Get('over') over() { return 1; } }
+@Controller('child') export class ChildController extends Base { over() { return 2; } @Get('own') own() { return 1; } }
+@UseGuards(A.RolesGuard) @Roles(Role.Admin) @Controller('child2') export class Child2Controller extends Base {}
+@Controller('mw') export class MwController { @Get('in') inn() { return 1; } @Get('out') out() { return 1; } @Post('in') post() { return 1; } @Get('deep/er/x') deep() { return 1; } @Get('peek') peek() { return 1; } @UseGuards(A.RolesGuard) @Roles(Role.Admin) @Get('mw-role') role() { return 1; } }
+@Controller('exact') export class ExactController { @Get() root() { return 1; } @Get('sub') sub() { return 1; } @Get(':id') one(@Param('id') id: string) { return id; } }
+@Controller() export class RootController { @Get() root() { return 1; } @UseGuards(AuthGuard('jwt')) @Delete(':id') del(@Param('id') id: string) { return id; } }
+@Controller('inner') export class InnerController { @UseGuards(AuthGuard('jwt')) @Get() x() { return 1; } }
+@Module({ controllers: [InnerController] }) export class InnerModule {}
+const parts = [IgnoredController, ClassController];
+@Module({ imports: [JwtModule.register({ secret: process.env.S ?? 's' }), ThrottlerModule.forRoot([{ ttl: 1000, limit: 1000 }]), InnerModule, RouterModule.register([{ path: 'outer', module: InnerModule }])],
+  controllers: [AController, ...parts, ChildController, Child2Controller, MwController, ExactController, RootController], providers: [A.JwtStrategy, A.AnonStrategy, A.Tokens] })
+export class PlainModule implements NestModule {
+  configure(consumer: MiddlewareConsumer) {
+    consumer.apply(A.logger).forRoutes('*');
+    consumer.apply(A.NeedToken).exclude({ path: 'mw/out', method: RequestMethod.GET }, 'mw/peek').forRoutes(MwController);
+    consumer.apply(A.Peek).forRoutes({ path: 'mw/peek', method: RequestMethod.GET });
+    consumer.apply(A.NeedToken).forRoutes('exact');
+  }
+}
+export async function plain() { const app = await NestFactory.create(PlainModule, { logger: false }); await app.listen(4101); return app; }
