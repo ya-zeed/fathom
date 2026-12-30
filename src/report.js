@@ -1,4 +1,4 @@
-import { findingText, outKind, sentence, verdict } from '../public/access-words.js';
+import { findingText, outKind, sentence, serviceName, verdict } from '../public/access-words.js';
 
 /** The findings as one Markdown file, to keep or to hand to someone. */
 export function markdownReport(m, lang) {
@@ -30,6 +30,7 @@ export function markdownReport(m, lang) {
     out.push(L(`${a.total.routes} راوت: ${a.total.closed} محمي، ${a.total.open} مفتوح (${a.total.marked} منها بقصد)، ${a.total.unsure} ما نقدر نجزم.`, `${a.total.routes} routes: ${a.total.closed} protected, ${a.total.open} open (${a.total.marked} on purpose), ${a.total.unsure} not sure.`), '');
     sub(L('مشاكل', 'Problems')); list(a.findings, 200, (f) => { const t = findingText(f, L); return `**${t.title}**${f.p ? ` (\`${f.p}:${f.l}\`)` : ''}: ${t.text}${f.routes.length ? ` ${f.routes.slice(0, 10).map((i) => `\`${a.routes[i].method} ${a.routes[i].path}\``).join(', ')}` : ''}`; });
     const go = m.outgoing(), come = m.incoming();
+    sub(L('الخدمات الخارجية', 'Outside services')); list(m.services().list.filter((s) => s.zone !== 'mine'), 200, (s) => `**${serviceName(s, L)}** (${outKind(s.kind, L)})${s.hosts.length ? ` \`${s.hosts.join('`, `')}\`` : ''}${s.envs.length ? ` \`${s.envs.join('`, `')}\`` : ''}${s.creds.length ? `، ${L('المفاتيح', 'keys')}: \`${s.creds.join('`, `')}\`` : ''}`.replace('،', L('،', ',')));
     sub(L('وش يدخل', 'What comes in')); list(come.inputs, 200, (x) => { const s = come.shapes[x.ref]; return `\`${s?.name || '{ … }'}\`${x.unchecked ? ` **${L('ما ينفحص', 'unchecked')}**` : ''} (${x.routes.length}): ${s?.fields.map((f) => `\`${f.n}${f.opt ? '?' : ''}\``).join(', ')}`; });
     sub(L('وش يرجع للعميل', 'What goes back')); list(go.answers.filter((x) => go.shapes[x.ref]?.name), 200, (x) => { const s = go.shapes[x.ref]; return `\`${s.name}\`${x.leaks.length ? ` **${L('يطلع', 'leaves')}: ${x.leaks.join(', ')}**` : ''} (${x.routes.length}): ${s.fields.map((f) => `\`${f.n}\``).join(', ')}`; });
     sub(L('وش يطلع لغيره', 'What is sent to others')); list(go.to, 300, (x) => `${outKind(x.kind, L)}: \`${x.n}\`${x.what ? ` (${x.what})` : ''}${x.to ? ` → \`${x.to}\`` : ''} \`${x.p}:${x.l}\``);

@@ -1,5 +1,6 @@
 /** Everything known about one scanned project, and the questions the page and the AI can ask it. */
 import { homeOf, nameOf } from './scan/modules.js';
+import { kindOfField } from './scan/nest/shapes.js';
 import { baseOf, dirOf, fail, push, under } from './util.js';
 
 const MAX_NODES = 45, MAX_CARDS = 110;
@@ -368,8 +369,8 @@ export class Model {
   /* ---------- who gets in (Nest) ---------- */
   gates() {
     if (!this.access) return null;
-    const { flow: _, shapes: __, jobs, ...a } = this.access, cap = (l, n) => l.slice(0, n);
-    return { ...a, routes: cap(a.routes, 3000).map((r) => this.routeRow(r)), steps: a.steps.map(({ story, needs, places, routes, faults, opts, ...s }) => ({ ...s, places: places.length, routes: routes.length })), decorators: cap(a.decorators, 800).map(({ at, ...d }) => d), jobs: jobs.length, errors: a.errors?.length };
+    const { flow: _, shapes: __, services: ___, jobs, ...a } = this.access, cap = (l, n) => l.slice(0, n);
+    return { ...a, routes: cap(a.routes, 3000).map((r) => this.routeRow(r)), steps: a.steps.map(({ story, needs, places, routes, faults, opts, ...s }) => ({ ...s, places: places.length, routes: routes.length })), decorators: cap(a.decorators, 800).map(({ at, ...d }) => d), jobs: jobs.length, talks: this.services().list.filter((s) => s.zone !== 'mine').length, errors: a.errors?.length };
   }
   routeRow({ steps, params, decorators, in: i, out: o, ...r }) {
     const body = i.body?.t.ref, n = i.params.length + i.query.length + i.files.length + (i.bodyParts?.length || 0) + (body !== undefined ? this.access.shapes.get(body).fields.length : i.body ? 1 : 0);
@@ -417,6 +418,35 @@ export class Model {
     return { kinds: a.routes.reduce((m, r) => ({ ...m, [r.kind]: (m[r.kind] || 0) + 1 }), {}), body: count((r) => r.in.body), checked: count((r) => r.in.body && r.in.check), check: a.routes.find((r) => r.in.check?.at === 'global')?.in.check, inputs: list.slice(0, 400), names: [...names.values()].map((x) => ({ ...x, by: [...x.by].filter((y) => y !== '@') })).sort((x, y) => y.routes - x.routes).slice(0, 80), files, raw, jobs: a.jobs, shapes: a.shapes.pack(list.slice(0, 400).map((s) => s.ref), 1, 700), routes: this.names(a) };
   }
   names(a) { return a.routes.slice(0, 3000).map((r) => ({ id: r.id, method: r.method, path: r.path, state: r.state, tags: r.tags, who: r.who, marked: r.marked })); }
+  /** Who the server talks to, each with every place, route and job that does it. */
+  services() {
+    if (!this.access) return null;
+    if (this.talks) return this.talks;
+    const a = this.access, by = new Map([...a.services.by].map(([k, s]) => [k, { ...s, calls: new Map(), routes: new Set(), jobs: new Set(), sends: new Set(), takes: new Set(), marks: {} }]));
+    const add = (x, id, job) => {
+      const s = x.svc !== undefined && by.get(x.svc);
+      if (!s) return;
+      const k = `${x.p}:${x.l} ${x.n} ${x.to || ''}`;
+      if (!s.calls.has(k)) { const { kind, svc, ...c } = x; s.calls.set(k, { ...c, routes: [], jobs: [] }); }
+      const c = s.calls.get(k);
+      if (id !== undefined) { s.routes.add(id); if (!c.routes.includes(id)) c.routes.push(id); }
+      if (job) { s.jobs.add(job); if (!c.jobs.includes(job)) c.jobs.push(job); }
+      (x.sends || []).forEach((n) => s.sends.add(n)); (x.takes || []).forEach((n) => s.takes.add(n));
+      for (const n of [...(x.sends || []), ...(x.takes || []).map((t) => t.slice(t.lastIndexOf('.') + 1))]) { const m = kindOfField(n); if (m) (s.marks[m] ||= new Set()).add(n); }
+    };
+    for (const r of a.routes) r.out.to.forEach((x) => add(x, r.id));
+    for (const j of a.jobs) j.out.forEach((x) => add(x, undefined, j.name));
+    // The same line may be walked with and without knowing the address; the one that knows it speaks for the line.
+    const sure = new Set([...by.values()].filter((s) => s.zone !== 'unknown').flatMap((s) => [...s.calls.values()].map((c) => `${c.p}:${c.l}`)));
+    for (const x of a.services.rows) if (by.get(x.svc)?.zone !== 'unknown') { add(x); sure.add(`${x.p}:${x.l}`); }
+    for (const x of a.services.rows) if (by.get(x.svc)?.zone === 'unknown' && !sure.has(`${x.p}:${x.l}`)) add(x);
+    const lost = by.get('unknown');
+    if (lost) for (const [k, c] of lost.calls) if ([...by.values()].some((s) => s !== lost && [...s.calls.values()].some((y) => y.p === c.p && y.l === c.l))) lost.calls.delete(k);
+    const rank = { outside: 0, unnamed: 1, caller: 2, unknown: 3, mine: 4 };
+    const list = [...by.values()].filter((s) => s.calls.size).map((s) => ({ ...s, hosts: [...s.hosts], envs: [...s.envs], pkgs: [...s.pkgs], creds: [...s.creds].slice(0, 20), from: [...s.from], calls: [...s.calls.values()].sort((x, y) => y.routes.length - x.routes.length).slice(0, 300), routes: [...s.routes], jobs: [...s.jobs], sends: [...s.sends].slice(0, 60), takes: [...s.takes].slice(0, 40), marks: Object.fromEntries(Object.entries(s.marks).map(([k, v]) => [k, [...v]])), plain: [...s.calls.values()].some((c) => c.plain) || undefined, hard: [...s.calls.values()].some((c) => c.hard) || undefined })).sort((x, y) => rank[x.zone] - rank[y.zone] || y.routes.length - x.routes.length || y.calls.length - x.calls.length).map((s, id) => ({ ...s, id }));
+    this.talks = { list, routes: this.names(a) };
+    return this.talks;
+  }
   /** … and everything that can leave: answers, cookies, and what is sent to others. */
   outgoing() {
     const a = this.access;

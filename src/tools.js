@@ -1,6 +1,6 @@
 /** The questions an AI can ask about a scanned project. Answers are short text, because every word costs it memory. */
 import { fail } from './util.js';
-import { checkText, decoratorText, errorText2, findingText, jobText, lineText, outKind, partIntro, ruleName, ruleText, sentence, stepText } from '../public/access-words.js';
+import { checkText, decoratorText, errorText2, findingText, jobText, lineText, outKind, partIntro, ruleName, ruleText, sentence, serviceName, stepText, zoneName } from '../public/access-words.js';
 
 const path = { type: 'string', description: 'A file, folder, module or workspace package: "src/auth/login.ts", "src/auth", "@acme/ui". Relative to the project root.' };
 const limit = { type: 'integer', description: 'How many rows to return (default 40, max 200)' };
@@ -21,6 +21,7 @@ export const TOOLS = [
   T('who_can_reach', 'NestJS only. The full way in to one route: every middleware, guard, interceptor and pipe in the order they run, what each one checks, its decorators (custom ones opened up), roles and certificates; then every value that comes in with its rules, what goes back field by field, possible errors, cookies, and what is sent to databases and other services. Give "METHOD /path" or "Controller.method".', { route: { type: 'string' } }, ['route']),
   T('guard', 'NestJS only. One guard, middleware, interceptor, pipe or exception filter in full: how it decides line by line with the conditions, what it reads and answers, where it is switched on, and what it did on each route. Leave name empty to list them all.', { name: { type: 'string' }, limit }),
   T('data_flow', 'NestJS only. The server seen from outside. "in": every shape, header, cookie and file that comes in, who checks it, and jobs that start by themselves. "out": every shape sent back (secret fields that leave are marked) and everything sent to databases, other services, mail, queues, files.', { direction: { type: 'string', enum: ['in', 'out'] }, limit }, ['direction']),
+  T('services', 'NestJS only. Everybody the server talks to: outside services by name (Stripe, Slack, your own hosts…), where the address comes from, which environment variables hold the keys, what is sent, and from which places, routes and jobs. Give a name for one in full.', { name: { type: 'string' }, limit }),
   T('access_problems', 'NestJS only. Mistakes in access control and data: rules nobody reads, guards that let everyone in, wrong order, open routes that change data, secret fields in answers, validation that never runs, certificates never asked for, secrets in code.', { limit }),
   T('decorators', 'NestJS only. Every decorator in the project, where it comes from, what it does and how often it is used. Give a name for one.', { name: { type: 'string' }, limit }),
   T('grep', 'Search the text of every file in the project, not only code. Case does not matter. Files that hold secrets are left out.', { pattern: { type: 'string', description: 'A regular expression or plain text' }, under: { type: 'string', description: 'Only in this folder or file (optional)' }, limit }, ['pattern']),
@@ -126,7 +127,7 @@ export async function callTool(m, name, args = {}, source, grep) {
       if (!list.length) throw fail(404, 'package-not-found', `No package called "${args.name}".`);
       for (const p of list) out.push(`${p.name} (${p.manager}) ${p.versions.join(', ')} — ${p.state}, in ${p.in.map((i) => i.unit || '/').join(', ')}, ${p.files} files${p.names.length ? `; takes ${p.names.slice(0, 20).map(([x, c]) => `${x} ×${c}`).join(', ')}` : ''}`, ...rows(p.at, n, (a) => `${a.p}:${a.l}`));
     } else out.push(...rows(k.packages, n, (p) => `${p.name}: ${p.state}, ${p.files} files`), '', 'Imported but not declared:', ...rows(k.ghosts, 20, (g) => `${g.name} — ${g.count} files, e.g. ${g.at[0].p}`), '', 'Doing the same job:', ...rows(k.twins, 20, (t) => `${t.job}: ${t.list.map((x) => `${x.name} (${x.files})`).join(', ')}`));
-  } else if (['routes', 'who_can_reach', 'access_problems', 'decorators', 'guard', 'data_flow'].includes(name)) {
+  } else if (['routes', 'who_can_reach', 'access_problems', 'decorators', 'guard', 'data_flow', 'services'].includes(name)) {
     const a = m.access, E = (_, en) => en;
     if (!a) throw fail(404, 'no-nest', 'This project has no NestJS code.');
     const line = (r) => `${r.method} ${r.path} — ${r.state === 'closed' ? 'protected' : r.state === 'unsure' ? 'not sure' : r.state === 'denied' ? 'nobody gets in' : `open${r.marked ? ` (@${r.marked.by})` : ''}`}${r.tags.length && r.state !== 'open' ? ` [${r.tags.join(', ')}]` : ''}${r.who.length ? ` ${r.who.map((w) => ruleText(w, E)).join('; ')}` : ''} — ${r.name} ${r.p}:${r.l}`;
@@ -156,6 +157,14 @@ export async function callTool(m, name, args = {}, source, grep) {
         if (p.marks.length) out.push(`Reads marks written by: ${p.marks.map((d) => `@${d.n} ×${d.count}`).join(', ')}`);
         out.push('', `Switched on in: ${p.places.map((x) => `${x.p}:${x.l} (${x.at}${x.how ? `, ${x.how}` : ''}, ${x.n} routes)`).slice(0, 20).join('; ') || 'nowhere'}`, '', `On ${p.routes.length} routes:`, ...rows(p.routes, n, (r) => `${r.method} ${r.path}: ${r.act}${r.stranger ? `, a stranger ${r.stranger === 'refused' ? 'is refused' : 'passes'}` : ''}`), ...p.findings.map((f) => { const t = findingText(f, E); return `! ${t.title}. ${t.text}`; }));
       }
+    } else if (name === 'services') {
+      const d = m.services(), q = String(args.name || '').toLowerCase(), l = d.list.filter((s) => !q || `${serviceName(s, E)} ${s.hosts} ${s.envs} ${s.pkgs}`.toLowerCase().includes(q)), R = (ids) => `${ids.length} routes${ids.length ? `: ${ids.slice(0, 5).map((k) => `${d.routes[k].method} ${d.routes[k].path}`).join(', ')}${ids.length > 5 ? ' …' : ''}` : ''}`;
+      if (!l.length) out.push('None found.');
+      for (const s of l.slice(0, n)) {
+        out.push(`${serviceName(s, E)} [${outKind(s.kind, E)}; ${zoneName(s.zone, E)}]${s.hosts.length ? ` ${s.hosts.join(', ')}` : ''}${s.envs.length ? ` (address in ${s.envs.join(', ')})` : ''}${s.creds.length ? ` — keys: ${s.creds.join(', ')}` : ''}${s.hard ? ' — KEY WRITTEN IN THE CODE' : ''} — through ${s.pkgs.join(', ')}; ${s.calls.length} places; ${R(s.routes)}${s.jobs.length ? `; jobs: ${s.jobs.join(', ')}` : ''}`);
+        if (q && l.length <= 5) { if (s.sends.length) out.push(`  Sent: ${s.sends.join(', ')}`); if (s.takes.length) out.push(`  From the request: ${s.takes.join(', ')}`); out.push(...rows(s.calls, 40, (c) => `${c.n}${c.what ? ` (${c.what})` : ''}${c.to ? ` → ${c.to}` : ''} — ${c.from ? `${c.from.p}:${c.from.l} through ` : ''}${c.p}:${c.l}`)); }
+      }
+      if (l.length > n) out.push(`… and ${l.length - n} more`);
     } else if (name === 'data_flow') {
       const d = args.direction === 'out' ? m.outgoing() : m.incoming(), R = (ids) => `${ids.length} routes: ${ids.slice(0, 5).map((k) => `${d.routes[k].method} ${d.routes[k].path}`).join(', ')}${ids.length > 5 ? ' …' : ''}`, F = (ref) => (d.shapes[ref]?.fields || []).map((f) => `${f.n}${f.opt ? '?' : ''}: ${f.t.s || '?'}${f.mark ? ` [${f.mark}]` : ''}`).join(', ');
       if (args.direction === 'out') out.push('Shapes sent back:', ...rows(d.answers, n, (x) => `${d.shapes[x.ref]?.name || 'object'}${x.leaks.length ? ` — SECRET LEAVES: ${x.leaks.join(', ')}` : ''} { ${F(x.ref)} } — ${R(x.routes)}`), '', 'Sent to others:', ...rows(d.to, n, (x) => `[${outKind(x.kind, E)}] ${x.n}${x.what ? ` (${x.what})` : ''}${x.to ? ` → ${x.to}` : ''}${x.takes.length ? `, with ${x.takes.join(', ')} from the request` : ''} — ${x.p}:${x.l}; ${x.routes.length ? R(x.routes) : ''}${x.jobs.length ? ` jobs: ${x.jobs.join(', ')}` : ''}`), ...(d.cookies.length ? ['', `Cookies set: ${d.cookies.map((c) => `${c.n}${c.httpOnly === false ? ' (no httpOnly)' : ''}${c.secure === false ? ' (no secure)' : ''}`).join(', ')}`] : []));

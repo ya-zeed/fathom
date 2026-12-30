@@ -6,6 +6,7 @@ import { Names, each, keyName } from './names.js';
 import { Call, Cls, Enum, Ext, Fn, Inst, Key, Obj, PROVES, Run, U, raw, truth } from './run.js';
 import { findings } from './findings.js';
 import { Flow } from './flow.js';
+import { Services } from './services.js';
 import { kindOfField } from './shapes.js';
 import { needs, storyOf } from './story.js';
 
@@ -13,6 +14,7 @@ const HTTP = { Get: 'GET', Post: 'POST', Put: 'PUT', Patch: 'PATCH', Delete: 'DE
 const RPC = { MessagePattern: 'MESSAGE', EventPattern: 'EVENT', GrpcMethod: 'GRPC', GrpcStreamMethod: 'GRPC', GrpcStreamCall: 'GRPC' };
 const GQL = { Query: 'QUERY', Mutation: 'MUTATION', Subscription: 'SUBSCRIPTION' };
 const HOSTS = { Controller: 'http', Resolver: 'graphql', WebSocketGateway: 'ws' };
+const TALKS = /^(axios|@nestjs\/axios|node-fetch|cross-fetch|got|undici|superagent|ky|needle|graphql-request|soap|stripe|openai|twilio|resend|postmark|cloudinary|minio|nodemailer|svix|telegraf|algoliasearch|meilisearch|typesense|razorpay|moyasar|googleapis|google-auth-library|openid-client|jwks-rsa|posthog-node|newrelic|mixpanel|aws-sdk|firebase-admin.*|web-push|expo-server-sdk|octokit|jsforce|auth0|@(aws-sdk|google-cloud|googleapis|azure|sentry|slack|sendgrid|anthropic-ai|ai-sdk|google|googlemaps|octokit|clerk|supabase|vonage|paypal|elastic|hubspot|notionhq|shopify|segment|launchdarkly|datadog|getbrevo|mollie|onesignal|nestjs-modules|opentelemetry)\/.+)$/;
 const KEEP = /\b(NestFactory|applyDecorators|SetMetadata|createDecorator|createParamDecorator|canActivate|PassportStrategy|AuthGuard|NestMiddleware|defineMetadata|APP_GUARD|[Rr]eflector)\b|@(Module|Controller|Resolver|WebSocketGateway|Injectable|Catch)\b/;
 const CERT = /client-?cert|ssl-?client|client-?verify|tls-?client|x509|peer-?cert|mtls|cert-?(dn|cn|serial|fingerprint|subject)/i;
 const TOKENS = /jwt|jsonwebtoken|^jose$|firebase|auth0|cognito|clerk|supabase|keycloak|openid|oauth|better-auth|supertokens|google-auth|msal|okta|workos|paseto/i;
@@ -71,6 +73,7 @@ export async function readAccess({ root, files, code, resolver, units, unitOf, f
   const clues = []; // secrets and TLS switches seen on the way
   const classes = []; // { i, node }
   const starts = []; // files that create an app
+  const configs = [], talkers = []; // files with settings, and files that talk to others
   const reads = []; // places outside guards that read metadata
 
   /* ---------- 1. read every file once, and keep only what decides something ---------- */
@@ -81,6 +84,7 @@ export async function readAccess({ root, files, code, resolver, units, unitOf, f
     const texts = await Promise.all(list.slice(at, at + 200).map((i) => fs.readFile(path.join(root, code[i]), 'utf8').catch(() => '')));
     texts.forEach((t, k) => {
       const i = list[at + k], had = names.files.has(i);
+      if (/https?:\/\/[\w{$]|\bfetch\(|\baseURL\b/.test(t) || facts[i].imports.some((x) => !x.t && TALKS.test(x.s))) talkers.push(i);
       if (!/@[A-Z]|rejectUnauthorized|requestCert|secret|REJECT_UNAUTHORIZED|ignoreExpiration/i.test(t) && !KEEP.test(t)) return;
       const f = names.open(i);
       if (!f) return;
@@ -91,6 +95,7 @@ export async function readAccess({ root, files, code, resolver, units, unitOf, f
   }
   function readFile(i, f, t) {
     if (/\bNestFactory\b/.test(t)) starts.push(i);
+    if (/\bregisterAs\b/.test(t)) configs.push(i);
     const authy = /jwt|passport|session|secret|token/i.test(t);
     const servers = [];
     each(f.body, (n) => {
@@ -167,18 +172,19 @@ export async function readAccess({ root, files, code, resolver, units, unitOf, f
   function tree(first) {
     const mods = [], seen = new Map(), outside = [];
     let lost = false;
+    let inside = null; // the module whose imports are being read
     const visit = (v) => {
       if (Array.isArray(v)) { v.forEach(visit); if (v.open) lost = true; return; }
       if (v instanceof Fn) v = run.value(() => run.call(v, []));
       if (v instanceof U) { if (v.alts) v.alts.forEach(visit); else lost = true; return; }
-      if (v instanceof Call || v instanceof Ext) { outside.push(v); return; }
+      if (v instanceof Call || v instanceof Ext) { outside.push(v); (inside ? (inside.outside ||= []) : []).push(v); return; }
       const c = v instanceof Obj ? v.get('module') : v;
       if (!(c instanceof Cls)) { if (v instanceof Obj && c === undefined) return; if (c) outside.push(c); return; }
       const base = moduleMeta(c), extra = v instanceof Obj ? v : null, m = seen.get(c) || { c, controllers: [], providers: [] };
       const news = !seen.has(c);
       if (news) { seen.set(c, m); mods.push(m); } else if (!extra) return;
       for (const o of [news && base, extra]) if (o instanceof Obj) for (const k of ['controllers', 'providers']) { const x = o.get(k), l = flat(x); if (l.open) lost = true; m[k].push(...l); }
-      for (const o of [news && base, extra]) if (o instanceof Obj) visit(o.get('imports') ?? []);
+      for (const o of [news && base, extra]) if (o instanceof Obj) { const was = inside; inside = m; visit(o.get('imports') ?? []); inside = was; }
     };
     visit(first);
     return { mods, outside, lost };
@@ -206,11 +212,13 @@ export async function readAccess({ root, files, code, resolver, units, unitOf, f
       if (!(base instanceof Call) || base.name !== 'PassportStrategy') continue;
       const [lib, name] = base.args, o = run.build(new Inst(c, null)), sup = o.superArgs || [], opt = sup.find((x) => x instanceof Obj), own = strategyKind(lib instanceof Cls ? `${lib.name} ${raw(name) || ''}` : lib?.pkg || '');
       const s = { cls: c, n: c.name, p: code[c.i], l: names.open(c.i).line(c.node.start), name: typeof raw(name) === 'string' ? raw(name) : strategyName(lib?.pkg || ''), pkg: lib?.pkg, kind: own || 'custom' };
+      s.opt = opt;
       if (opt) {
         const from = opt.get('jwtFromRequest'), key = opt.get('secretOrKey'), by = opt.get('secretOrKeyProvider');
         s.from = tokenFrom(from);
         if (key !== undefined) s.secret = typeof raw(key) === 'string' ? 'literal' : key instanceof U && key.path ? key.path : 'config';
         if (by !== undefined) s.secret = by instanceof Call ? by.name : 'provider';
+        if (by instanceof Call && by.args[0] instanceof Obj) s.jwks = by.args[0].get('jwksUri');
         for (const k of ['issuer', 'audience']) if (opt.get(k) !== undefined) s[k] = asks(opt.get(k)).join(', ') || k;
         if (raw(opt.get('ignoreExpiration')) === true) s.forever = true;
       }
@@ -417,6 +425,10 @@ export async function readAccess({ root, files, code, resolver, units, unitOf, f
   }
 
   /* ---------- 5. each app: what is on for everyone, then its routes ---------- */
+  const services = new Services({ run, names, code, root, files, show, clean: (s) => s.replace(/(\w+:\/\/)[^/@\s]*@/, '$1').slice(0, 200) });
+  services.settings(configs.flatMap((i) => { const f = names.open(i); return f ? [...f.exports.keys()].map((k) => run.place(names.exported(i, k))) : []; }));
+  services.modules(apps);
+  run.made.clear(); // built before the modules' own values were known
   strategies = readStrategies();
   const routes = [], used = new Map(), setup = [], registered = new Set(), wsGlobal = major >= 12;
   for (const app of apps) {
@@ -568,10 +580,13 @@ export async function readAccess({ root, files, code, resolver, units, unitOf, f
   const listed = new Set(all.flatMap((x) => { const m = moduleMeta(x.c); return m instanceof Obj ? ['controllers', 'providers'].flatMap((k) => flat(m.get(k)).map((v) => (v instanceof Obj ? v.get('useClass') : v))) : []; }));
   const ctx = { listed, run, names, code, routes, setup, strategies, clues, readers, used, guardClasses, registered, all, classLeaves, HOSTS, decorators, P, status, apps, metaIn, methodLeaves, major };
   /* what comes in and what goes out */
-  const flow = new Flow({ run, names, code, root, files, leavesOf, classLeaves, methodLeaves, show, nameOf: nameOfGuard, at: whereIs, mark: (n) => { const k = kindOfField(n || ''); return k ? { mark: k } : {}; } });
+  const flow = new Flow({ services, run, names, code, root, files, leavesOf, classLeaves, methodLeaves, show, nameOf: nameOfGuard, at: whereIs, mark: (n) => { const k = kindOfField(n || ''); return k ? { mark: k } : {}; } });
   // One route we cannot make sense of must not cost the others their answer.
   for (const r of routes) try { r.flow = flow.describe(r); } catch (e) { run.errors.push(e); r.flow = { in: { params: [], query: [], headers: [], cookies: [], files: [], other: [], check: null }, out: { type: { s: '', how: 'none' }, headers: [], cookies: [], to: [], errors: [] } }; }
-  const jobs = flow.jobs(all), problems = findings({ ...ctx, flow });
+  const jobs = flow.jobs(all);
+  try { services.rows = flow.sweep(talkers); } catch (e) { run.errors.push(e); }
+  for (const s of strategies) if (s.kind === 'oauth' || s.jwks) { const e = { pkg: s.pkg || '', n: s.n, args: s.jwks ? [s.jwks] : s.opt ? [s.opt] : [], i: s.cls.i, l: s.l }, row = { kind: s.jwks ? 'http' : 'login', pkg: e.pkg, n: `${s.n} (${s.name})`, verb: 'read', p: s.p, l: s.l }; services.of(e, row); services.rows.push(row); }
+  const problems = findings({ ...ctx, flow, jobs, services });
 
   /* every guard, middleware, interceptor, pipe and filter, once */
   const parts = new Map(), partOf = (kind, v, n) => { const w = whereIs(v), k = `${kind} ${w.p || w.pkg || ''} ${n}`; if (!parts.has(k)) parts.set(k, { id: parts.size, kind, v, n, ...w, routes: [], places: new Map(), proof: new Set(), read: new Set(), keys: new Map(), faults: [], acts: {} }); return parts.get(k); };
@@ -593,7 +608,7 @@ export async function readAccess({ root, files, code, resolver, units, unitOf, f
   const guards = steps.filter((x) => x.kind === 'guard').map(({ story, needs: _, places, routes: rs, ...g }) => ({ ...g, throws: [...new Set(g.faults.map((f) => f.n))], routes: rs.length })).sort((a, b) => b.routes - a.routes);
   const clean = routes.map((r, id) => ({ id, app: r.app, kind: r.kind, method: r.method, path: r.path, name: r.name, module: r.module, p: r.p, l: r.l, from: r.from, e: r.e, summary: r.summary, state: r.state, tags: r.tags, who: r.who, marked: r.marked, hidden: r.hidden, steps: r.steps.map((s) => slim(s)), params: r.params, notes: r.notes, decorators: tops(r.leaves), lost: r.lost.length ? [...new Set(r.lost)] : undefined, in: r.flow.in, out: r.flow.out }));
   const n = (f) => clean.filter(f).length;
-  return { routes: clean, guards, steps, decorators, jobs, shapes: flow.shapes, flow, strategies: strategies.map(({ cls: _, looks, refuses, ...s }) => ({ ...s, looks: looks || undefined })), setup, findings: problems, major: major === 99 ? null : major, errors: run.errors.length ? run.errors.map((e) => e.stack) : undefined, total: { routes: clean.length, open: n((r) => r.state === 'open'), closed: n((r) => r.state === 'closed'), unsure: n((r) => r.state === 'unsure'), denied: n((r) => r.state === 'denied'), marked: n((r) => r.state === 'open' && r.marked), guards: guards.length, steps: steps.length, decorators: decorators.length, findings: problems.filter((f) => f.tone !== 'off').length, bad: problems.filter((f) => f.tone === 'bad').length } };
+  return { routes: clean, guards, steps, decorators, jobs, shapes: flow.shapes, flow, services, strategies: strategies.map(({ cls: _, jwks: __, opt: ___, looks, refuses, ...s }) => ({ ...s, looks: looks || undefined })), setup, findings: problems, major: major === 99 ? null : major, errors: run.errors.length ? run.errors.map((e) => e.stack) : undefined, total: { routes: clean.length, open: n((r) => r.state === 'open'), closed: n((r) => r.state === 'closed'), unsure: n((r) => r.state === 'unsure'), denied: n((r) => r.state === 'denied'), marked: n((r) => r.state === 'open' && r.marked), guards: guards.length, steps: steps.length, decorators: decorators.length, findings: problems.filter((f) => f.tone !== 'off').length, bad: problems.filter((f) => f.tone === 'bad').length } };
 
   function tops(leaves) { const m = new Map(); for (const x of leaves) { if (!x.top) continue; const k = `${x.top.i}:${x.top.l}:${x.top.n}`; if (!m.has(k)) m.set(k, { n: x.top.n, id: byUse.get(k)?.id, text: x.top.text, on: x.on, l: x.top.l, p: code[x.top.i], into: [] }); if (x.n && x.n !== lastOf(x.top.n)) m.get(k).into.push(x.n === 'SetMetadata' ? `metadata ${x.key?.name || show(x.args[0])}` : x.n === 'UseGuards' ? `UseGuards(${x.args.flat().map(nameOfGuard).join(', ')})` : x.n); } return [...m.values()].map((d) => ({ ...d, into: d.into.length ? [...new Set(d.into)].slice(0, 12) : undefined })); }
 }

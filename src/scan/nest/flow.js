@@ -7,9 +7,14 @@ const last = (s) => s.slice(s.lastIndexOf('.') + 1);
 /** Packages that carry data out of the process, and where to. */
 const OUT = [
   ['db', /^(typeorm|@nestjs\/typeorm|@prisma\/.*|\.prisma\/.*|mongoose|@nestjs\/mongoose|sequelize.*|@mikro-orm\/.*|drizzle-orm|kysely|knex|objection|pg|postgres|mysql2?|mongodb|better-sqlite3|mssql|oracledb)$/],
-  ['http', /^(axios|@nestjs\/axios|node-fetch|got|undici|superagent|ky|request|needle|https?|http2|graphql-request|soap|@grpc\/.*)$/],
+  ['login', /^(auth0|@clerk\/.*|openid-client|google-auth-library|apple-signin-auth|jwks-rsa|nest-keycloak-connect|keycloak.*)$/],
+  ['monitor', /^(@sentry\/.*|posthog-node|newrelic|dd-trace|@datadog\/.*|hot-shots|mixpanel|@segment\/.*|analytics-node|@launchdarkly\/.*|@opentelemetry\/exporter.*)$/],
+  ['search', /^(@elastic\/.*|@nestjs\/elasticsearch|@opensearch-project\/.*|algoliasearch|@algolia\/.*|meilisearch|nestjs-meilisearch|typesense)$/],
+  ['chat', /^(@slack\/.*|telegraf|nestjs-telegraf|node-telegram-bot-api|grammy|discord\.js|twitter-api-v2|whatsapp-.*|@whiskeysockets\/.*)$/],
+  ['crm', /^(@hubspot\/.*|jsforce|@notionhq\/.*|@shopify\/.*|svix)$/],
+  ['http', /^(axios|cross-fetch|@nestjs\/axios|node-fetch|got|undici|superagent|ky|request|needle|https?|http2|graphql-request|soap|@grpc\/.*)$/],
   ['cache', /^(ioredis|redis|@nestjs\/cache-manager|cache-manager|@keyv\/.*|keyv|memcached|@liaoliaots\/nestjs-redis|@nestjs-modules\/ioredis)$/],
-  ['queue', /^(bull|bullmq|@nestjs\/bull(mq)?|amqplib|kafkajs|@nestjs\/microservices|nats|mqtt|@golevelup\/nestjs-rabbitmq|@aws-sdk\/client-(sqs|sns)|pg-boss|agenda|@nestjs\/cqrs)$/],
+  ['queue', /^(bull|bullmq|@nestjs\/bull(mq)?|amqplib|kafkajs|@nestjs\/microservices|nats|mqtt|@golevelup\/nestjs-rabbitmq|@aws-sdk\/client-(sqs|sns)|pg-boss|agenda)$/],
   ['mail', /^(nodemailer|@nestjs-modules\/mailer|resend|@sendgrid\/.*|postmark|mailgun.*|@aws-sdk\/client-ses.*|@getbrevo\/.*)$/],
   ['files', /^(@aws-sdk\/(client-s3|lib-storage|s3-request-presigner)|minio|nestjs-minio.*|@google-cloud\/storage|@azure\/storage-blob|cloudinary|@supabase\/storage-js)$/],
   ['push', /^(firebase-admin.*|node-apn|@parse\/node-apn|apns2|expo-server-sdk|web-push|onesignal-node|@onesignal\/.*)$/],
@@ -17,17 +22,20 @@ const OUT = [
   ['pay', /^(stripe|@paypal\/.*|square|razorpay|moyasar|@mollie\/.*|braintree)$/],
   ['ai', /^(openai|@anthropic-ai\/.*|@google\/gen.*|ai|@ai-sdk\/.*|langchain|@langchain\/.*|cohere-ai|replicate)$/],
   ['ldap', /^(ldapjs|ldapts|activedirectory2?)$/],
-  ['cloud', /^(@aws-sdk\/.*|aws-sdk|@google-cloud\/.*|@azure\/.*|@supabase\/.*|@octokit\/.*|googleapis)$/],
-  ['disk', /^(fs|fs\/promises|fs-extra)$/], ['shell', /^(child_process|execa|shelljs|cross-spawn)$/], ['event', /^(@nestjs\/event-emitter|eventemitter2)$/],
+  ['cloud', /^(@aws-sdk\/.*|aws-sdk|@google-cloud\/.*|@azure\/.*|@supabase\/.*|@octokit\/.*|googleapis|@googleapis\/.*|cloudflare|octokit|@gitbeaker\/.*)$/],
+  ['disk', /^(fs|fs\/promises|fs-extra)$/], ['shell', /^(child_process|execa|shelljs|cross-spawn)$/], ['event', /^(@nestjs\/event-emitter|eventemitter2|@nestjs\/cqrs)$/],
 ];
 const where = (pkg, n) => (pkg === 'global' ? (n === 'fetch' ? 'http' : null) : OUT.find(([, re]) => re.test(pkg.replace(/^node:/, '')))?.[0] || null);
 const IDLE = /^(create|merge|createQueryBuilder|getRepository|getMetadata|escape|on|once|off|connect|disconnect|quit|\$?on|join|resolve|createClient|createTransport|defaults|getId|hasId|isValid|Types|sync|existsSync|createHash|setex?Options|model|schema)$/;
+// Done with the result, or before anything is sent.
+const LOCALLY = /^(toLowerCase|toUpperCase|toString|toHexString|trim|slice|split|map|filter|forEach|includes|replace|startsWith|endsWith|then|catch|finally|getQueueToken|getModelToken|getRepositoryToken|serverMetadata|jsonSchema|tool|object|close|destroy|fromNodeProviderChain|addRelativeTo|captureConsoleIntegration)$/;
+const HELPER = /^@ai-sdk\/provider(-utils)?$|^@aws-sdk\/(credential-provider|util-|types|middleware)/;
 const VERB = [['delete', /(delete|remove|destroy|unlink|rm|del|flush|purge|soft\w*)/i], ['write', /(save|insert|create|update|upsert|write|put|upload|set|add|push|publish|emit|send|post|patch|increment|decrement|restore|execute|append|mkdir|copy|rename)/i], ['read', /./]];
 const verbOf = (n) => VERB.find(([, re]) => re.test(last(n)))[0];
 /** Values that came with the request, wherever they are inside what is sent. */
 const taken = (v, out = new Set(), d = 0) => { if (d > 5) return out; if (v instanceof U) { if (v.path?.startsWith('req.')) out.add(v.path.slice(4)); v.alts?.forEach((x) => taken(x, out, d + 1)); } else if (Array.isArray(v)) v.slice(0, 40).forEach((x) => taken(x, out, d + 1)); else if (v instanceof Obj) [...v.props.values()].slice(0, 60).forEach((x) => taken(x, out, d + 1)); else if (v instanceof Call) v.args.forEach((x) => taken(x, out, d + 1)); return out; };
 const clean = (s) => s.replace(/(\w+:\/\/)[^/@\s]*:[^/@\s]*@/, '$1…@').slice(0, 200);
-const addressOf = (v) => { const r = raw(v); return typeof r === 'string' ? clean(r) : v instanceof U ? clean(v.text || (v.path ? `{${v.path.replace(/^(req|env|config)\./, '')}}` : '')) || undefined : v instanceof Obj ? [v.get('baseURL'), v.get('url')].map(addressOf).filter(Boolean).join('') || undefined : undefined; };
+const addressOf = (v) => { const r = raw(v); return typeof r === 'string' ? clean(r) : v instanceof U ? clean(v.text || (v.path ? `{${v.path.replace(/^((req|env|config)\.|~\.?)/, '')}}` : '')) || undefined : v instanceof Obj ? [v.get('baseURL'), v.get('url')].map(addressOf).filter(Boolean).join('') || undefined : undefined; };
 
 const bare = (n) => (n || '').replace(/<.*>$/, '');
 
@@ -39,32 +47,7 @@ export class Flow {
     if (this.walked.has(key)) return this.walked.get(key);
     const { run } = this, o = run.made.get(owner) || new Inst(owner, null), f = run.get(o, keyName(fn.key));
     const t = f instanceof Fn ? run.decide(f, args, o, { max: 9000 }) : { events: [], throws: [], returns: [] };
-    const out = [], seen = new Map();
-    for (const e of t.events) {
-      if (e.t !== 'call') continue;
-      const kind = where(e.pkg, e.n), n = last(e.n);
-      if (!kind || IDLE.test(n) || (kind === 'http' && /^(cancel|json|text|abort|blob|arrayBuffer)$/.test(n)) || (/^[A-Z]/.test(n) && !/Command$/.test(n)) || (kind === 'queue' && /Pattern$/.test(n))) continue;
-      const row = { kind, pkg: e.pkg, n: e.n.replace(/^default\./, ''), verb: kind === 'http' && /^(get|head)$/i.test(n) ? 'read' : verbOf(e.n), p: this.code[e.i], l: e.l, ...(e.maybe ? { maybe: 1 } : {}) };
-      const model = /(?:^|\.)PrismaClient\.(\w+)\.\w+$/.exec(e.n)?.[1], keeps = model || e.of?.keeps?.name;
-      if (keeps) row.what = (model && this.shapes.get(this.shapes.model(model) ?? -1)?.name) || keeps;
-      const a0 = e.args?.[0];
-      if (kind === 'db' && typeof raw(a0) === 'string') { if (/(from|table|into|using)$/i.test(n)) row.what = raw(a0).slice(0, 60); else if (/^(query|execute|raw|\$\w+Unsafe)$/.test(n)) row.to = raw(a0).replace(/\s+/g, ' ').slice(0, 120); }
-      if (e.n === 'fetch') { // its second argument is how to send, and only `body` is what is sent
-        const o2 = e.args?.[1], how = o2 instanceof Obj ? raw(o2.get('method')) : 'GET', b = o2 instanceof Obj ? o2.get('body') : undefined;
-        row.to = addressOf(a0); row.verb = typeof how === 'string' && !/^(get|head)$/i.test(how) ? (/^delete$/i.test(how) ? 'delete' : 'write') : 'read';
-        if (b instanceof Obj) row.sends = [...b.props.keys()].slice(0, 20);
-      } else if (kind === 'http') { row.to = addressOf(a0); const body = e.args?.find((x, k) => k > 0 && x instanceof Obj); if (body) row.sends = [...body.props.keys()].slice(0, 20); if (a0 instanceof Obj && a0.get('data') instanceof Obj) row.sends = [...a0.get('data').props.keys()].slice(0, 20); } else if (kind !== 'db' && typeof raw(a0) === 'string') row.to = clean(raw(a0)); else if (a0 instanceof Obj && kind !== 'db') row.sends = [...a0.props.keys()].slice(0, 20);
-      const from = [...new Set((e.args || []).flatMap((x) => [...taken(x)]))];
-      if (from.length) row.takes = from.slice(0, 20);
-      // Where the request decides the address, the command or the query itself, and not only a value in it.
-      const lead = a0 instanceof U ? a0 : a0 instanceof Obj ? a0.get('url') : null, own = lead instanceof U && lead.path?.startsWith('req.');
-      if (own && kind === 'http' && !/^(https?:\/\/[^{]|\{(?!(query|body|params|headers)\b)[^}]*\}\/)/.test(lead.text || '')) row.risk = 'ssrf';
-      else if (own && kind === 'shell') row.risk = 'command';
-      else if (own && kind === 'db' && lead.text && /^(query|\$queryRawUnsafe|\$executeRawUnsafe|raw|execute)$/.test(n)) row.risk = 'sql';
-      else if (own && kind === 'disk') row.risk = 'path';
-      const id = `${row.n} ${row.to || ''} ${row.p}:${row.l}`;
-      if (!seen.has(id)) { seen.set(id, row); out.push(row); }
-    }
+    const out = this.rowsOf(t.events);
     const res = t.events.filter((e) => e.t === 'res'), cookies = [], headers = [];
     let status, redirect;
     for (const e of res) {
@@ -76,6 +59,38 @@ export class Flow {
     const read = t.events.filter((e) => e.t === 'read').map((e) => e.path), w = { out, cookies, headers, status, redirect, errors, read: [...new Set(read)], cut: t.cut || undefined };
     this.walked.set(key, w);
     return w;
+  }
+
+  /** What left the process, one row for each place and address. */
+  rowsOf(events) {
+    const out = [], seen = new Set();
+    for (const e of events) { const row = e.t === 'call' ? this.row(e) : null, id = row && `${row.n} ${row.to || ''} ${row.p}:${row.l}`; if (row && !seen.has(id)) { seen.add(id); out.push(row); } }
+    return out;
+  }
+  row(e) {
+    const kind = where(e.pkg, e.n), n = last(e.n);
+    if (!kind || (IDLE.test(n) && !(n === 'create' && !/^(db|http|cache)$/.test(kind))) || (kind === 'http' && /^(cancel|json|text|abort|blob|arrayBuffer|createServer|setGlobalDispatcher|use|isAxiosError|addHeader)$/.test(n)) || LOCALLY.test(n) || HELPER.test(e.pkg) || /^[A-Z]/.test(n) || (kind === 'queue' && /Pattern$/.test(n))) return null;
+    const row = { kind, pkg: e.pkg, n: e.n.replace(/^default\./, '').replace(/^(default|)$/, e.pkg), verb: kind === 'http' && /^(get|head)$/i.test(n) ? 'read' : verbOf(e.n), p: this.code[e.i], l: e.l, ...(e.from ? { from: { p: this.code[e.from.i], l: e.from.l } } : {}), ...(e.maybe ? { maybe: 1 } : {}) };
+    const model = /(?:^|\.)PrismaClient\.(\w+)\.\w+$/.exec(e.n)?.[1], keeps = model || e.of?.keeps?.name;
+    if (keeps) row.what = (model && this.shapes.get(this.shapes.model(model) ?? -1)?.name) || keeps;
+    const a0 = e.args?.[0];
+    if (/^send$/.test(n) && a0 instanceof Call && /Command$/.test(a0.name)) { row.what = last(a0.name).replace(/Command$/, ''); row.verb = verbOf(row.what); if (a0.args[0] instanceof Obj) row.sends = [...a0.args[0].props.keys()].slice(0, 20); }
+    if (kind === 'db' && typeof raw(a0) === 'string') { if (/(from|table|into|using)$/i.test(n)) row.what = raw(a0).slice(0, 60); else if (/^(query|execute|raw|\$\w+Unsafe)$/.test(n)) row.to = raw(a0).replace(/\s+/g, ' ').slice(0, 120); }
+    if (/(^|\.)fetch$/.test(e.n) || (/^(node-fetch|cross-fetch|undici)$/.test(e.pkg) && /^(default)?$/.test(e.n))) { // its second argument is how to send, and only `body` is what is sent
+      const o2 = e.args?.[1], how = o2 instanceof Obj ? raw(o2.get('method')) : 'GET', b = o2 instanceof Obj ? o2.get('body') : undefined;
+      row.to = addressOf(a0); row.verb = typeof how === 'string' && !/^(get|head)$/i.test(how) ? (/^delete$/i.test(how) ? 'delete' : 'write') : 'read';
+      if (b instanceof Obj) row.sends = [...b.props.keys()].slice(0, 20);
+    } else if (kind === 'http') { row.to = addressOf(a0); const body = e.args?.find((x, k) => k > 0 && x instanceof Obj); if (body) row.sends = [...body.props.keys()].slice(0, 20); if (a0 instanceof Obj && a0.get('data') instanceof Obj) row.sends = [...a0.get('data').props.keys()].slice(0, 20); } else if (kind !== 'db' && typeof raw(a0) === 'string') row.to = clean(raw(a0)); else if (a0 instanceof Obj && kind !== 'db') row.sends = [...a0.props.keys()].slice(0, 20);
+    const from = [...new Set((e.args || []).flatMap((x) => [...taken(x)]))];
+    if (from.length) row.takes = from.slice(0, 20);
+    // Where the request decides the address, the command or the query itself, and not only a value in it.
+    const lead = a0 instanceof U ? a0 : a0 instanceof Obj ? a0.get('url') : null, own = lead instanceof U && lead.path?.startsWith('req.');
+    if (own && kind === 'http' && !/^(https?:\/\/[^{]|\{(?!(query|body|params|headers)\b)[^}]*\}\/)/.test(lead.text || '')) row.risk = 'ssrf';
+    else if (own && kind === 'shell') row.risk = 'command';
+    else if (own && kind === 'db' && lead.text && /^(query|\$queryRawUnsafe|\$executeRawUnsafe|raw|execute)$/.test(n)) row.risk = 'sql';
+    else if (own && kind === 'disk') row.risk = 'path';
+    if (!/^(disk|shell|event)$/.test(kind)) this.services?.of(e, row);
+    return row;
   }
 
   /** An interceptor that puts the answer in an envelope: `map((data) => ({ data, ok: true }))`. */
@@ -180,6 +195,20 @@ export class Flow {
     if (f.hide === 'select' && !out.plain) return false;
     if (f.hide === 'exclude') return !(out.serial && !(out.plain && !out.live));
     return !(out.strict && out.serial && !f.expose);
+  }
+  /** Code that talks to others but is not reached from a route: helpers, start-up, libraries of the project. */
+  sweep(list) {
+    const { run, names } = this, seen = [];
+    for (const i of list) {
+      const f = names.open(i);
+      if (!f) continue;
+      const top = run.watch({ max: 6000 }, () => { const env = run.env(i); for (const n of f.body) if (n.type === 'ExpressionStatement') run.branch(() => run.exec(n, env)); });
+      seen.push(...this.rowsOf(top.events));
+      for (const d of new Set(f.decls.values())) {
+        if (d.type === 'ClassDeclaration') { const c = run.place({ i, node: d }); if (c instanceof Cls) for (const m of d.body.body) if (m.type === 'MethodDefinition' && m.kind === 'method' && keyName(m.key) && !m.static) seen.push(...this.walk(c, m, m.value.params.map((p) => new U(`~${(p.left || p).name || ''}`)), m).out); } else if (/^(FunctionDeclaration|VariableDeclarator)$/.test(d.type)) { const v = run.place({ i, node: d }); if (v instanceof Fn && d.type === 'FunctionDeclaration' || (v instanceof Fn && /Function/.test(d.init?.type || ''))) seen.push(...this.rowsOf(run.decide(v, v.node.params.map((p) => new U(`~${(p.left || p).name || ''}`)), undefined, { max: 6000 }).events)); }
+      }
+    }
+    return seen;
   }
   /** Work that starts by itself: a clock, a queue, an event. */
   jobs(all) {

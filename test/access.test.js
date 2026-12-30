@@ -12,7 +12,7 @@ const roots = [], HERE = new URL('./fixtures/nest/', import.meta.url);
 async function project(files, version = '11') {
   const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'fathom-access-'));
   roots.push(dir);
-  const all = { 'package.json': { dependencies: Object.fromEntries(['@nestjs/core', '@nestjs/common', '@nestjs/passport', '@nestjs/jwt', '@nestjs/websockets', '@nestjs/swagger', '@nestjs/graphql', '@nestjs/throttler', 'passport-jwt', 'passport-anonymous', 'jsonwebtoken', 'class-validator', 'class-transformer', 'typeorm', '@nestjs/typeorm', '@prisma/client', '@nestjs/axios', 'nodemailer', 'zod', 'nestjs-zod', '@nestjs/schedule'].map((k) => [k, version])) }, ...files };
+  const all = { 'package.json': { dependencies: Object.fromEntries(['@nestjs/core', '@nestjs/common', '@nestjs/passport', '@nestjs/jwt', '@nestjs/websockets', '@nestjs/swagger', '@nestjs/graphql', '@nestjs/throttler', 'passport-jwt', 'passport-anonymous', 'jsonwebtoken', 'class-validator', 'class-transformer', 'typeorm', '@nestjs/typeorm', '@prisma/client', '@nestjs/axios', 'nodemailer', 'stripe', '@aws-sdk/client-s3', '@nestjs/config', '@nestjs/microservices', 'zod', 'nestjs-zod', '@nestjs/schedule'].map((k) => [k, version])) }, ...files };
   for (const [f, v] of Object.entries(all)) { await fs.mkdir(path.dirname(path.join(dir, f)), { recursive: true }); await fs.writeFile(path.join(dir, f), typeof v === 'string' ? v : JSON.stringify(v)); }
   const m = await analyze({ id: 'x', name: 'x', path: 'x', dir });
   assert.equal(m.access?.errors, undefined);
@@ -174,6 +174,43 @@ ${jwt}@Module({ controllers: [C], providers: [Notes, Prisma2, Clock, Jwt, { prov
   assert.deepEqual(dto.shapes[dto.in.body.t.ref].fields.map((f) => [f.n, Boolean(f.opt), (f.rules || []).map((r) => r.n + r.a), f.t.vals]), [['text', false, ['min2', 'max50'], undefined], ['tag', true, [], ['a', 'b']]]);
   assert.deepEqual(m.incoming().jobs.map((j) => [j.name, j.when, j.out[0].what]), [['Clock.nightly', '0 3 * * *', 'Note']]);
   assert.deepEqual(m.outgoing().answers[0].leaks, ['passwordHash']);
+});
+
+test('outside services: who they are, where the address comes from, which keys, what they get and from where', async () => {
+  const m = await project({ 'src/main.ts': main, '.env': 'SMS_URL=https://real-secret-host.sa\nPAY_KEY=sk_live_real\n', '.env.example': "SMS_URL='https://el.cloud.unifonic.com'\nPAY_KEY=change-me-please\nBOX_HOST=https://api.example.com\n", 'docker-compose.yml': 'services:\n  api:\n    environment:\n      BROKER_URL: amqp://user:hunter2@rabbit:5672\n',
+    'src/config.ts': "import { registerAs } from '@nestjs/config';\nexport default registerAs('sms', () => ({ url: process.env.SMS_URL, appSid: process.env.SMS_APP_TOKEN }));\n",
+    'src/net.ts': "import { Injectable } from '@nestjs/common';\n@Injectable() export class Net { async go(url, init) { return fetch(url, init); } }\n",
+    'src/rates.ts': "import { Injectable } from '@nestjs/common';\nimport { Net } from './net';\n@Injectable() export class Rates { private baseUrl: string; constructor(private net: Net) {}\n onModuleInit() { this.baseUrl = 'https://api.rates.io/v2'; }\n latest() {\n  return this.net.go(`${this.baseUrl}/latest`, { method: 'GET' });\n } }\n",
+    'src/app.ts': `${common}import { Body, Inject } from '@nestjs/common';\nimport { ConfigModule, ConfigService } from '@nestjs/config';\nimport { HttpModule, HttpService } from '@nestjs/axios';\nimport { ClientsModule, ClientProxy, Transport } from '@nestjs/microservices';\nimport { Cron } from '@nestjs/schedule';\nimport Stripe from 'stripe';\nimport { S3Client, PutObjectCommand } from '@aws-sdk/client-s3';\nimport sms from './config';\nimport { Net } from './net';\nimport { Rates } from './rates';
+@Injectable() export class Out { private s3 = new S3Client({ region: 'me', credentials: { accessKeyId: process.env.S3_KEY, secretAccessKey: process.env.S3_SECRET } });
+  constructor(@Inject('PAY') private pay: Stripe, private config: ConfigService, private http: HttpService, @Inject('ORDERS') private orders: ClientProxy, private rates: Rates) {}
+  charge(email: string) { return this.pay.customers.create({ email }); }
+  text(phone: string, body: string) { return fetch(\`\${this.config.get('sms.url')}/rest/SMS/messages\`, { method: 'POST', headers: { Authorization: this.config.get('sms.appSid') }, body: JSON.stringify({ phone, body }) }); }
+  crm(name: string) { return this.http.post('/people', { name }); }
+  keep(file) { return this.s3.send(new PutObjectCommand({ Bucket: 'b', Key: file.name, Body: file.data })); }
+  tell(id: string) { return this.orders.emit('made', { id }); }
+  old() { return fetch('http://legacy.partner.net/feed', { headers: { 'x-api-key': 'abcdef1234567890' } }); }
+  face(token: string) { const u = new URL('https://graph.facebook.com/me'); u.searchParams.set('access_token', token); return fetch(u.toString()); }
+  hook(url: string) { return fetch(url); } box() { return fetch(process.env.BOX_HOST + '/x'); } mine() { return fetch('http://localhost:9000/x'); }
+  @Cron('0 * * * *') hourly() { return this.rates.latest(); } }
+@Controller('o') export class C { constructor(private out: Out) {} @Post('login') a(@Body('email') e: string) { return this.out.charge(e); } @Post('verify') b(@Body('phone') p: string) { return this.out.text(p, 'code'); } @Post('token') c(@Body('name') n: string) { return this.out.crm(n); } @Post('reset') d(@Body('url') u: string) { return this.out.hook(u); } }
+@Module({ imports: [ConfigModule.forRoot({ load: [sms] }), HttpModule.register({ baseURL: 'https://api.hubapi.com/crm/v3' }), ClientsModule.register([{ name: 'ORDERS', transport: Transport.TCP, options: { host: 'orders', port: 3001 } }])], controllers: [C], providers: [Net, Rates, Out, { provide: 'PAY', useFactory: () => new Stripe(process.env.PAY_KEY) }] }) export class AppModule {}\n` });
+  const { list, routes } = m.services(), of = (n) => list.find((s) => s.name === n), brief = (n) => { const s = of(n); return s && [s.zone, s.hosts, s.creds.sort(), s.routes.map((k) => routes[k].path)]; };
+  assert.deepEqual(brief('Stripe'), ['outside', [], ['PAY_KEY'], ['/o/login']]);
+  assert.deepEqual(brief('Unifonic'), ['outside', ['el.cloud.unifonic.com'], ['SMS_APP_TOKEN'], ['/o/verify']]); // config.get → registerAs → .env.example
+  assert.deepEqual([of('Unifonic').envs, of('Unifonic').marks.personal], [['SMS_URL'], ['phone']]);
+  assert.deepEqual(brief('HubSpot'), ['outside', ['api.hubapi.com'], [], ['/o/token']]);
+  assert.equal(of('HubSpot').calls[0].to, 'https://api.hubapi.com/crm/v3/people');
+  assert.deepEqual(brief('Amazon S3'), ['outside', [], ['S3_KEY', 'S3_SECRET'], []]);
+  assert.deepEqual([of('Amazon S3').calls[0].what, of('ORDERS').zone, of('Meta (Facebook, WhatsApp)').hosts], ['PutObject', 'mine', ['graph.facebook.com']]);
+  assert.deepEqual([of('api.rates.io').jobs, of('api.rates.io').calls[0].from.p, of('api.rates.io').calls[0].p], [['Out.hourly'], 'src/rates.ts', 'src/net.ts']); // who asked, and who carried it
+  assert.deepEqual(list.find((s) => s.zone === 'caller').routes.map((k) => routes[k].path), ['/o/reset']);
+  assert.equal(of('localhost').zone, 'mine');
+  assert.equal(of('BOX_HOST')?.zone, 'unnamed'); // example.com in the sample is a placeholder, not a service
+  assert.deepEqual(m.access.findings.filter((f) => /^(plain-http|service-key)$/.test(f.k)).map((f) => [f.k, f.name]).sort(), [['plain-http', 'legacy.partner.net'], ['service-key', 'legacy.partner.net']]);
+  assert.doesNotMatch(JSON.stringify([m.services(), m.gates(), m.outgoing()]), /real-secret-host|sk_live|hunter2|abcdef123/); // the real .env stays shut, and no key is repeated
+  assert.match(await callTool(m, 'services', { name: 'unifonic' }), /address in SMS_URL[\s\S]*keys: SMS_APP_TOKEN[\s\S]*Sent: phone, body/);
+  assert.match(markdownReport(m, 'en'), /### Outside services[\s\S]*\*\*Stripe\*\*/);
 });
 
 test('a guard is told step by step, with its conditions and what it answers', () => {

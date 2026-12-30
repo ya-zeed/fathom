@@ -5,7 +5,7 @@ const WRITES = new Set(['POST', 'PUT', 'PATCH', 'DELETE', 'MUTATION']);
 // Meant to be open in nearly every app; still listed as open, only not shouted about.
 const DOOR = /(^|[/._-])(log-?in|sign-?in|sign-?up|register|registration|refresh|forgot|reset|verify|confirm|otp|callback|webhooks?|health|healthz|ready|live|metrics|csrf|oauth\d?|token|password|2fa|mfa|logout)([/._:-]|$)/i;
 
-export function findings({ names, code, routes, setup, strategies, clues, readers, used, guardClasses, registered, all, listed, classLeaves, HOSTS, status, apps, major, flow }) {
+export function findings({ names, code, routes, setup, strategies, clues, readers, used, guardClasses, registered, all, listed, classLeaves, HOSTS, status, apps, major, flow, services, jobs }) {
   const out = [], by = new Map();
   /** One row for each mistake; the routes gather under it. */
   const add = (k, tone, at, more, route) => {
@@ -57,6 +57,7 @@ export function findings({ names, code, routes, setup, strategies, clues, reader
   });
 
   data({ routes, flow, add });
+  outside({ routes, services, jobs, add });
   for (const c of guardClasses) if (!used.has(c) && status[c.i] === 'live' && !guardClasses.some((x) => x !== c && x.node.superClass?.name === c.name)) add('guard-idle', 'wait', { p: code[c.i], l: names.open(c.i)?.line(c.node.start) }, { guard: c.name });
   for (const { c } of all) { const h = classLeaves(c).find((x) => HOSTS[x.n] && x.pkg?.startsWith('@nestjs/')); if (h && !registered.has(c) && !listed.has(c) && status[c.i] === 'live' && !all.some((x) => x.c !== c && x.node.superClass?.name === c.name)) add('not-registered', 'off', { p: code[c.i], l: names.open(c.i).line(c.node.start) }, { name: c.name }); }
   for (const c of clues) if (status[c.i] === 'live' && c.k !== 'request-cert') add(c.k, c.k === 'tls-lax' ? 'wait' : 'bad', { p: code[c.i], l: c.l }, c.all ? { all: true } : {});
@@ -92,4 +93,11 @@ function data({ routes, flow, add }) {
     if (o.redirect?.risk) add('open-redirect', 'bad', o.redirect, {}, id);
     for (const c of o.cookies) if (!c.clear && (c.httpOnly === false || c.secure === false)) add('cookie-open', 'wait', c, { name: c.n, no: [c.httpOnly === false && 'httpOnly', c.secure === false && 'secure'].filter(Boolean) }, id);
   });
+}
+
+/** What is wrong with how others are talked to. */
+function outside({ routes, services, jobs, add }) {
+  const one = (x, id) => { const s = services.by.get(x.svc); if (!s) return; if (x.plain) add('plain-http', 'wait', x, { name: s.name, to: x.to, id: `${s.key}` }, id); if (x.hard) add('service-key', 'bad', x, { name: s.name, id: s.key }, id); };
+  routes.forEach((r, id) => r.flow.out.to.forEach((x) => one(x, id)));
+  for (const x of [...jobs.flatMap((j) => j.out), ...services.rows]) one(x);
 }

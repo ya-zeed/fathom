@@ -3,7 +3,7 @@
  * and keep a value for every name. What is written in the code is known; what only a request brings stays unknown, and
  * then both ways of an `if` are walked. So one guard can be asked: with the metadata of this route, does it let people by?
  */
-import { keyName } from './names.js';
+import { each, keyName } from './names.js';
 
 /** Something only known at run time. `path` says where it came from: "req.user.role". */
 export class U { constructor(path = '', alts) { this.path = path; if (alts) this.alts = alts; } }
@@ -57,7 +57,8 @@ export function truth(v) {
 const merge = (list) => {
   const all = list.flatMap((v) => v?.alts || [v]), first = all[0];
   if (all.every((v) => v === first || (plain(v) && plain(first) && raw(v) === raw(first)))) return first;
-  return new U(all.find((v) => v instanceof U && v.path)?.path || '', all);
+  const said = all.find((v) => v instanceof U && v.text);
+  return Object.assign(new U(all.find((v) => v instanceof U && v.path)?.path || '', all), said ? { text: said.text, lead: said.lead } : {});
 };
 const SAFE = new Set(['toLowerCase', 'toUpperCase', 'trim', 'startsWith', 'endsWith', 'includes', 'replace', 'replaceAll', 'split', 'slice', 'substring', 'concat', 'toString', 'charAt', 'indexOf', 'at', 'padStart', 'normalize']);
 // These throw by themselves when the proof is bad.
@@ -65,7 +66,7 @@ export const PROVES = /(^|\.)(verify(Async|IdToken|AccessToken|Token|JWT|Session
 
 export class Run {
   constructor(names) { this.names = names; this.memo = new Map(); this.made = new Map(); this.apps = []; this.errors = []; this.t = this.trace(); }
-  trace(more) { return { events: [], throws: [], steps: 0, max: 25_000, guess: 0, depth: 0, stack: [], why: [], hold: new Map(), kind: 'http', ...more }; }
+  trace(more) { return { events: [], throws: [], steps: 0, max: 25_000, guess: 0, depth: 0, stack: [], sites: [], why: [], hold: new Map(), kind: 'http', ...more }; }
   /** Walk with a clean sheet; what happened is on the returned trace. */
   watch(more, job) {
     const before = this.t, frame = this.frame, t = (this.t = this.trace(more));
@@ -82,6 +83,8 @@ export class Run {
   event(e) {
     if (this.t.events.length >= 600) return;
     const x = { ...e, ...(e.i === undefined ? this.here() : {}), ...(this.t.guess ? { maybe: 1 } : {}) };
+    // A shared helper does the talking; whoever asked it to is the more useful place.
+    if (x.t === 'call') { const from = this.t.sites.findLast((s) => s?.i !== undefined && s.i !== x.i); if (from) x.from = from; }
     this.t.events.push(x);
     this.tell(x);
   }
@@ -174,7 +177,7 @@ export class Run {
     const env = this.env(f.env.i, f.env, f.node.type === 'ArrowFunctionExpression' ? {} : { self: self ?? f.self, cls: f.home || f.env.cls }), before = this.frame;
     this.frame = { returns: [], guess: this.t.guess };
     f.last = this.frame.returns;
-    this.t.stack.push(f.node);
+    this.t.stack.push(f.node); this.t.sites.push(at);
     try {
       f.node.params.forEach((p, k) => { const q = p.type === 'TSParameterProperty' ? p.parameter : p; if (q.type === 'RestElement') this.bind(q.argument, args.slice(k).flat(0), env); else this.bind(q, args[k], env); });
       if (!f.node.body) return new U('');
@@ -190,7 +193,7 @@ export class Run {
       if (!(e instanceof Stop) || this.t.cut || !this.frame.returns.length) throw e;
       this.t.forked = true;
       return merge(this.frame.returns.map((x) => x.v));
-    } finally { this.t.stack.pop(); this.frame = before; }
+    } finally { this.t.stack.pop(); this.t.sites.pop(); this.frame = before; }
   }
   method(self, name, args, at) { const f = this.get(self, name); return f instanceof Fn ? this.call(f, args, self, at) : undefined; }
   up(c) { return c.node.superClass ? (c.parent ??= this.value(() => this.ev(c.node.superClass, c.env)) ?? new U('')) : null; }
@@ -221,13 +224,18 @@ export class Run {
     this.watch({ max: 3000, building: o }, () => {
       ctor.params.forEach((p, k) => {
         const q = p.type === 'TSParameterProperty' ? p.parameter : p, id = q.type === 'AssignmentPattern' ? q.left : q;
-        const v = o.args ? o.args[k] : this.inject(id.typeAnnotation, o.cls.i, id.name);
+        const v = o.args ? o.args[k] : this.asked(p, q, env) ?? this.inject(id.typeAnnotation, o.cls.i, id.name);
         this.bind(q, v, env);
         if (p.type === 'TSParameterProperty' && id.name) o.fields.set(id.name, env.vars.get(id.name));
       });
       if (ctor.body) this.block(ctor.body.body, env);
     });
     return o;
+  }
+  /** `@Inject(TOKEN)`: what a module put under that name, when we know it. */
+  asked(p, q, env) {
+    const d = this.provided && [...(p.decorators || []), ...(q.decorators || [])].map((x) => x.expression).find((x) => x.type === 'CallExpression' && x.callee.name === 'Inject');
+    return d ? this.provided(this.ev(d.arguments[0], env)) : undefined;
   }
   adopt(o, parent, args) { const p = this.build(new Inst(parent, args)); for (const [k, v] of p.fields) if (!o.fields.has(k)) o.fields.set(k, v); if (p.superArgs) o.superArgs ||= p.superArgs; }
 
@@ -270,11 +278,19 @@ export class Run {
       const env = this.env(c.i, c.env, { self: o, cls: c });
       if (m.type === 'MethodDefinition') { const f = Object.assign(new Fn(m.value, env, o, k), { home: c }); return m.kind === 'get' ? this.call(f, [], o) : f; }
       if (m.value) { const v = this.ev(m.value, env); o.fields.set(k, v); return v; }
-      return this.inject(m.typeAnnotation, c.i, k);
+      return this.later(o, c, k) ?? this.inject(m.typeAnnotation, c.i, k);
     }
     return new U('');
   }
+  /** `this.url = 'https://…'` in a method that runs at start: only an address is taken from there. */
+  later(o, c, k) {
+    if (!/ur[li]|host|endpoint|address|base/i.test(k)) return undefined;
+    let v;
+    each(c.node.body, (n) => { if (v === undefined && n.type === 'AssignmentExpression' && n.left.type === 'MemberExpression' && n.left.object.type === 'ThisExpression' && n.left.property.name === k && /^(Literal|TemplateLiteral|MemberExpression|CallExpression|LogicalExpression)$/.test(n.right.type)) { const x = this.value(() => this.ev(n.right, this.env(c.i, c.env, { self: o, cls: c }))); if (typeof raw(x) === 'string' && /^https?:\/\//.test(raw(x))) v = Object.assign(new U(''), { text: raw(x) }); else if (x instanceof U && (x.text || /^(env|config)\./.test(x.path))) v = x; } });
+    return v;
+  }
   ofUnknown(o, k) {
+    if (o.href && k === 'href') return o;
     if (o.gone) return undefined;
     const p = o.path;
     if (p === 'ctx') return /^connection(Params)?$/.test(k) ? undefined : new U(/^(req|request)$/.test(k) ? 'req' : /^(res|response|reply)$/.test(k) ? 'res' : `ctx.${k}`); // a connection is only there for subscriptions
@@ -377,11 +393,12 @@ export class Run {
       case 'Promise.all': return a;
       case 'Reflect.getMetadata': return b instanceof Mark ? this.reflect('get', args, at) : new U('');
       case 'Reflect.defineMetadata': case 'Reflect.metadata': if (this.t.applied) this.t.applied.push(new Call(new Ext('@nestjs/common', 'SetMetadata'), [a, b], at)); return new U('');
-      case 'fetch': this.event({ t: 'call', pkg: 'global', n: 'fetch', args, ...at }); return new U('');
+      case 'fetch': case 'globalThis.fetch': case 'global.fetch': this.event({ t: 'call', pkg: 'global', n: 'fetch', args, ...at }); return new U('');
       default: return /^console\./.test(name) ? undefined : new U('');
     }
   }
   callUnknown(o, k, args, at) {
+    if (o.text && /^(toString|trim|valueOf)$/.test(k)) return o;
     const p = o.path, known = args.filter((x) => !(x instanceof U)), flat = known.flatMap((x) => (Array.isArray(x) ? x : [x])).filter(plain);
     if (p === 'ctx') {
       if (k === 'getHandler') return new Mark('handler');
@@ -448,7 +465,7 @@ export class Run {
       case 'ClassDeclaration': case 'ClassExpression': { const c = new Cls(n, env, n.id?.name); return c; }
       case 'TemplateLiteral': {
         const v = n.expressions.map((x) => this.ev(x, env));
-        return v.every(plain) ? n.quasis.map((q, k) => q.value.cooked + (k < v.length ? String(raw(v[k])) : '')).join('') : Object.assign(new U((v.find((x) => x instanceof U && x.path.startsWith('req')) || v.find((x) => x instanceof U))?.path), { text: n.quasis.map((q, k) => q.value.cooked + (k < v.length ? (plain(v[k]) ? String(raw(v[k])) : `{${(v[k]?.path || v[k]?.name || '…').replace(/^(req|env|config)\./, '')}}`) : '')).join('').slice(0, 300) });
+        return v.every(plain) ? n.quasis.map((q, k) => q.value.cooked + (k < v.length ? String(raw(v[k])) : '')).join('') : Object.assign(new U((v.find((x) => x instanceof U && x.path.startsWith('req')) || v.find((x) => x instanceof U))?.path), { text: n.quasis.map((q, k) => q.value.cooked + (k < v.length ? (plain(v[k]) ? String(raw(v[k])) : `{${(v[k]?.path || v[k]?.name || '…').replace(/^((req|env|config)\.|~\.?)/, '')}}`) : '')).join('').slice(0, 300), ...(/^(\w+:\/\/)?$/.test(n.quasis[0].value.cooked) ? { lead: v[0]?.path, ...(v[0]?.text ? { inner: v[0] } : {}) } : {}) });
       }
       case 'ArrayExpression': return this.args(n.elements.filter(Boolean), env);
       case 'ObjectExpression': {
@@ -485,7 +502,7 @@ export class Run {
         if (t === true) return l;
         if (t === false) return this.ev(n.right, env);
         const r = this.maybe(n.right, env);
-        return truth(r) === true && n.operator === '||' && plain(r) && raw(r) === true ? true : l instanceof U && l.path ? Object.assign(new U(l.path), plain(r) && typeof raw(r) === 'string' ? { spare: 1 } : {}) : merge([l, r]);
+        return truth(r) === true && n.operator === '||' && plain(r) && raw(r) === true ? true : l instanceof U && l.path ? Object.assign(new U(l.path), plain(r) && typeof raw(r) === 'string' ? { spare: raw(r) } : {}) : merge([l, r]);
       }
       case 'ConditionalExpression': { const t = truth(this.ev(n.test, env)); return t === true ? this.ev(n.consequent, env) : t === false ? this.ev(n.alternate, env) : merge([this.maybe(n.consequent, env), this.maybe(n.alternate, env)]); }
       case 'BinaryExpression': return this.binary(n, this.ev(n.left, env), this.ev(n.right, env), env);
@@ -502,6 +519,8 @@ export class Run {
         if (c instanceof Cls) return new Inst(c, args);
         if (!(c instanceof Ext)) return new U('');
         if (c.name === 'Reflector') return new Ext(c.pkg, 'Reflector', { inst: true });
+        // An address stays readable: new URL('/me', base).toString()
+        if (c.pkg === 'global' && c.name === 'URL') { const [a, b] = args.map((x) => (typeof raw(x) === 'string' ? { text: raw(x) } : x)); if (!a?.text && !b?.text) return new U(a?.path || ''); const full = /^\w+:\/\/|^\{/.test(a?.text || '') || !b?.text ? a : { ...b, text: `${b.text.replace(/\/$/, '')}/${(a?.text || '').replace(/^\//, '')}` }; return Object.assign(new U(full.path || a?.path || ''), { text: full.text || a?.text, lead: full.lead, inner: full.inner, href: true }); }
         if (c.pkg === 'global' && c.name === 'Set') return Array.isArray(args[0]) ? [...args[0]] : args[0] instanceof U ? args[0] : [];
         if (c.pkg === 'global' && c.name === 'Promise') { if (args[0] instanceof Fn) this.branch(() => this.call(args[0], [new Native(() => undefined), new Native(() => { this.refuse('reject', this.at(n, env)); })])); return new U(''); }
         if (c.pkg !== 'global') this.event({ t: 'call', pkg: c.pkg, n: c.name, args, ...this.at(n, env) });
@@ -530,6 +549,10 @@ export class Run {
       }
       const loose = op.length === 2 && (raw(a) === null || raw(a) === undefined) && (raw(b) === null || raw(b) === undefined);
       return (loose || raw(a) === raw(b)) === (op[0] === '=');
+    }
+    if (op === '+' && (a instanceof U || b instanceof U) && [a, b].every((x) => x instanceof U || typeof raw(x) === 'string')) { // process.env.HOST + '/path'
+      const say = (x) => (x instanceof U ? x.text || (x.path ? `{${x.path.replace(/^((req|env|config)\.|~\.?)/, '')}}` : '{…}') : raw(x)), first = a instanceof U ? a : b;
+      return Object.assign(new U([a, b].find((x) => x instanceof U && x.path.startsWith('req'))?.path || first.path), { text: `${say(a)}${say(b)}`.slice(0, 300), ...(a instanceof U ? { lead: a.text ? a.lead : a.path, ...(a.inner ? { inner: a.inner } : {}) } : /^\w+:\/\/$/.test(raw(a)) ? { lead: b.path } : {}) });
     }
     if (!plain(a) || !plain(b)) { if (a instanceof U && plain(b)) return new U(a.path); return new U(''); }
     const [x, y] = [raw(a), raw(b)];

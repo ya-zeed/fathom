@@ -1,7 +1,7 @@
 /** Who gets in, what comes in and what goes out: every route of a Nest app, and a page for each guard and decorator. */
 import { L as say, count, errorText, h, icon, lang, num } from './ui.js';
 import { ask, askButton, chip, code, cut, fileLink, fold, href, lamp, meter, nav, none, rows, sections } from './parts.js';
-import { actName, checkText, decoratorGroup, decoratorText, errorText2, findingText, groupName, howText, jobText, keyName, levelName, lineText, markName, outKind, outOrder, paramText, partIntro, partKind, proofName, ruleName, sentence, stepText, verbName, verdict } from './access-words.js';
+import { actName, checkText, decoratorGroup, decoratorText, errorText2, findingText, groupName, howText, jobText, keyName, levelName, lineText, markName, outKind, outOrder, paramText, partIntro, partKind, proofName, ruleName, sentence, serviceName, stepText, verbName, verdict, zoneName, zoneNote } from './access-words.js';
 
 // Names from the code keep their own direction inside an Arabic sentence, or @Roles turns into Roles@.
 const RUN = /@?[A-Za-z](?:[\w.@$'()/#-]*[\w$')])?(?:[ :=,]+[A-Za-z@'](?:[\w.@$'()/#-]*[\w$')])?)*/g;
@@ -22,10 +22,11 @@ const got = new Map(), kept = {};
 const once = (path) => { if (!got.has(path)) got.set(path, ask(path).catch((e) => { got.delete(path); throw e; })); return got.get(path); };
 const stay = (key, el) => { requestAnimationFrame(() => { const box = el.closest('.page'); if (!box) return; box.scrollTop = kept[`top ${key}`] || 0; box.addEventListener('scroll', () => { kept[`top ${key}`] = box.scrollTop; }, { passive: true }); }); return el; };
 
-const TABS = (t) => [['routes', L('الراوتات', 'Routes'), t.routes], ['in', L('الداخل', 'Coming in')], ['out', L('الطالع', 'Going out')], ['parts', L('الحراس والخطوات', 'Guards and steps'), t.steps], ['decorators', 'Decorators', t.decorators], ['problems', L('مشاكل', 'Problems'), t.findings], ['setup', L('الإعداد والشهادات', 'Setup and certificates')]];
+const TABS = (t) => [['routes', L('الراوتات', 'Routes'), t.routes], ['in', L('الداخل', 'Coming in')], ['out', L('الطالع', 'Going out')], ['services', L('الخدمات الخارجية', 'Outside services'), t.talks], ['parts', L('الحراس والخطوات', 'Guards and steps'), t.steps], ['decorators', 'Decorators', t.decorators], ['problems', L('مشاكل', 'Problems'), t.findings], ['setup', L('الإعداد والشهادات', 'Setup and certificates')]];
 const INTRO = () => ({
   routes: L('مشينا على كل خطوة قدام كل راوت كأننا طلب غريب ما معه توكن ولا كوكي ولا شهادة. «محمي» معناها أثبتنا إن الغريب ينرفض، وغير كذا نقول ما نقدر نجزم. اضغط أي راوت وتشوف كل شيء يدخل ويطلع منه.', 'We walked every step in front of every route as a stranger with no token, cookie or certificate. “Protected” means we proved a stranger is refused; anything less is called not sure. Open a route to see everything that comes in and goes out.'),
   in: L('كل شيء يقدر يوصل للسيرفر من برا: مين يفحصه، وبأي شروط.', 'Everything that can reach the server from outside: who checks it, and by which rules.'), out: L('كل شيء يطلع من السيرفر: وش يرجع للعميل، ووش ينرسل لغيره.', 'Everything that leaves the server: what goes back to the caller, and what is sent to others.'),
+  services: L('كل جهة يكلمها السيرفر: مين هي، وعنوانها من وين، وأي مفاتيح تحتاج، ووش ينرسل لها، ومن وين.', 'Everybody the server talks to: who they are, where the address comes from, which keys they need, what they are sent and from where.'),
   parts: L('كل شيء يمر عليه الطلب. اضغط أي واحد وتشوف كيف يقرر سطر بسطر، وش سوّى على كل راوت.', 'Everything a request passes. Open one to see how it decides, line by line, and what it did on each route.'), decorators: L('كل decorator في المشروع. اضغط أي واحد وتشوف وش يسوي، ومين يقراه، وكل مكان مكتوب فيه.', 'Every decorator in the project. Open one to see what it does, who reads it and everywhere it is written.'),
 });
 
@@ -33,10 +34,12 @@ export async function accessPage(where, version) {
   if (stamp !== `${nav.id} ${version}`) { got.clear(); for (const k in kept) delete kept[k]; stamp = `${nav.id} ${version}`; }
   const one = /^(route|part|decorator)-(\d+)$/.exec(where);
   if (one) { const x = await once(`${one[1]}?n=${one[2]}`); return stay(where, { route: routePage, part: partPage, decorator: decoratorPage }[one[1]](x)); }
+  const svc = /^service-(\d+)$/.exec(where);
+  if (svc) { const d = await once('services'), s = d.list[svc[1]]; return stay(where, s ? servicePage(s, d.routes) : h('div.stack', {}, back('services', L('كل الخدمات', 'All services')), none(L('ما عادت موجودة في آخر فحص.', 'It is no longer in the last scan.')))); }
   const a = await once('access');
   if (!a?.routes.length) return h('div.stack', {}, h('h2', {}, L('مين يدخل', 'Who gets in')), none(L('هذا القسم لمشاريع NestJS، وما لقينا فيها راوتات هنا.', 'This section is for NestJS projects, and we found no routes here.')));
-  const tabs = TABS(a.total), now = tabs.some((x) => x[0] === where) ? where : 'routes';
-  const body = await { routes: () => routesTab(a), in: async () => inTab(await once('incoming')), out: async () => outTab(await once('outgoing')), parts: () => partsTab(a), decorators: () => decoratorsTab(a), problems: () => problemsTab(a), setup: () => setupTab(a) }[now]();
+  const tabs = TABS({ ...a.total, talks: a.talks }), now = tabs.some((x) => x[0] === where) ? where : 'routes';
+  const body = await { routes: () => routesTab(a), in: async () => inTab(await once('incoming')), out: async () => outTab(await once('outgoing')), services: async () => servicesTab(await once('services')), parts: () => partsTab(a), decorators: () => decoratorsTab(a), problems: () => problemsTab(a), setup: () => setupTab(a) }[now]();
   return stay(now, h('div.stack', {}, h('header.stack.tight', {}, h('h2', {}, L('مين يدخل، ووش يدخل ويطلع', 'Who gets in, and what comes in and goes out')), INTRO()[now] && h('p.soft', {}, INTRO()[now])), sections(tabs, now), body));
 }
 
@@ -171,6 +174,26 @@ function outTab(d) {
     d.cookies.length > 0 && sec(L('كوكيز ينحطون عند العميل', 'Cookies set on the caller'), null, h('div.list', {}, d.cookies.map((c) => h('div.item', {}, grow(cookieLine(c)), h('span.small.soft.num', {}, count(c.routes.length, 'route')))))));
 }
 
+/* ================= who the server talks to ================= */
+const markChips = (s) => ['secret', 'personal'].filter((k) => s.marks[k]).map((k) => chip(k === 'secret' ? L('يوصلها شيء سري', 'gets secrets') : L('يوصلها بيانات شخصية', 'gets personal data'), 'warn'));
+function servicesTab(d) {
+  const zones = ['outside', 'unnamed', 'caller', 'unknown', 'mine'], line = (s) => linkRow(page('service', s.id), grow(h('div.row', {}, h('strong', {}, h('bdi', {}, serviceName(s, L))), s.name && h('span.small.soft', {}, outKind(s.kind, L))), h('div.small.soft.dots', {}, s.hosts.filter((x) => x !== s.name).slice(0, 3).join('  ·  ') || s.envs.slice(0, 3).join('  ·  ') || s.pkgs.join('  ·  '))), s.hard && lamp('bad', L('مفتاحه في الكود', 'key in the code')), s.plain && lamp('wait', L('بدون تشفير', 'not encrypted')), markChips(s), h('span.small.soft.num', {}, count(s.calls.length, 'place')), h('span.small.soft.num', {}, s.routes.length ? count(s.routes.length, 'route') : s.jobs.length ? L('مهام', 'jobs') : ''));
+  if (!d.list.length) return none(L('ما لقينا أي اتصال ببرا.', 'We found nothing the server talks to.'));
+  return filtered('services', d.list, [['all', L('كلها', 'All'), () => true], ...zones.map((z) => [z, zoneName(z, L), (s) => s.zone === z])], (s) => `${serviceName(s, L)} ${outKind(s.kind, L)} ${s.hosts} ${s.envs} ${s.pkgs} ${s.creds}`, L('ابحث باسم الخدمة أو العنوان أو المتغير', 'Find by name, address or variable'), (l) => h('div.stack.wide', {}, zones.map((z) => [z, l.filter((s) => s.zone === z)]).filter(([, x]) => x.length).map(([z, x]) => sec(zoneName(z, L), zoneNote(z, L), rows(x, line, { first: 60 })))));
+}
+function servicePage(s, all) {
+  const from = s.from.includes('sample') ? L('العنوان من ملف الإعدادات المثال، وممكن يختلف عندك.', 'The address is from the sample settings, and may differ on your server.') : s.from.includes('spare') ? L('هذا العنوان الاحتياطي في الكود لو المتغير مو موجود.', 'This is the fallback in the code, used when the variable is missing.') : '', secret = new Set(s.marks.secret), personal = new Set(s.marks.personal), field = (n) => { const x = n.slice(n.lastIndexOf('.') + 1); return chip(n, `mono${secret.has(x) ? '.major' : personal.has(x) ? '.warn' : ''}`); };
+  const call = (c) => h('div.item.top', {}, grow(h('div.row', {}, h('code', {}, c.n), c.what && chip(c.what, 'mono'), h('span.small.soft', {}, verbName(c.verb, L)), c.risk && chip(L('انتبه', 'Careful'), 'major')), c.to && h('div', {}, h('code.small.wrap-path', {}, c.to)), c.sends?.length > 0 && h('div.small.soft', {}, L('يرسل: ', 'Sends: '), h('code', {}, c.sends.join(', '))), h('div.small', {}, c.from && [L('من ', 'From '), fileLink(c.from.p, c.from.l), L(' عن طريق ', ' through ')], fileLink(c.p, c.l)), c.jobs.length > 0 && h('div.small.soft', {}, L('مهمة: ', 'Job: '), h('code', {}, c.jobs.join(', '))), c.routes.length > 0 && fold(h('span.small', {}, count(c.routes.length, 'route')), () => [routesUnder(c.routes, all)])));
+  return h('div.stack.wide', {}, back('services', L('كل الخدمات', 'All services')),
+    h('header.stack.tight', {}, h('div.row', {}, h('h2', {}, h('bdi', {}, serviceName(s, L))), chip(outKind(s.kind, L)), chip(zoneName(s.zone, L))), h('p.soft', {}, zoneNote(s.zone, L))),
+    s.hard && h('div.note.tone-bad', {}, L('مفتاح هذي الخدمة مكتوب في الكود. انقله إلى متغير بيئة وغيّره.', 'The key of this service is written in the code. Move it to an environment variable and replace it.')), s.plain && h('div.note.tone-wait', {}, L('فيه اتصال فيها بـ http بدون تشفير.', 'Some calls to it use plain http.')),
+    h('dl.facts', {}, ...pair(L('العنوان', 'Address'), s.hosts.length && h('div.stack.tight', {}, h('div.row.names', {}, s.hosts.map((x) => chip(x, 'mono'))), from && h('span.small.soft', {}, from))), ...pair(L('متغير العنوان', 'Address variable'), s.envs.length && chips(s.envs)), ...pair(L('المفاتيح اللي تحتاجها', 'Keys it needs'), s.creds.length && chips(s.creds)), ...pair(L('عن طريق', 'Through'), h('code', {}, s.pkgs.join(', '))), ...pair(L('من وين تنادى', 'Called from'), h('span', {}, [s.routes.length && count(s.routes.length, 'route'), s.jobs.length && L(`${s.jobs.length} مهام تشتغل لحالها`, `${s.jobs.length} jobs that start by themselves`), count(s.calls.length, 'place')].filter(Boolean).join(' · ')))),
+    (s.sends.length > 0 || s.takes.length > 0) && sec(L('وش ينرسل لها', 'What it is sent'), L('أسماء الحقول اللي شفناها في الكود. الملوّن بيانات شخصية أو سرية.', 'The field names seen in the code. Coloured ones are personal or secret.'), s.sends.length > 0 && h('div.row.names', {}, s.sends.map(field)), s.takes.length > 0 && h('div.row.names', {}, h('span.small.soft', {}, L('من الطلب مباشرة:', 'Straight from the request:')), s.takes.map(field))),
+    sec(L('كل اتصال', 'Every call'), null, rows(s.calls, call, { first: 25 })),
+    s.routes.length > 0 && sec(L('الراوتات اللي توصل لها', 'Routes that lead to it'), null, routesUnder(s.routes, all)),
+    h('div', {}, askButton(L(`اشرح لي كيف يستخدم المشروع ${serviceName(s, L)}: متى يناديها، وش يرسل لها، ووش يصير لو طاحت؟`, `Explain how this project uses ${serviceName(s, L)}: when it is called, what it is sent, and what happens when it is down.`))));
+}
+
 /* ================= guards and the other steps ================= */
 function partsTab(a) {
   const kinds = ['guard', 'middleware', 'interceptor', 'pipe', 'filter'], line = (g) => linkRow(page('part', g.id), grow(h('code', {}, g.n), h('div.small.soft', {}, partIntro(g, L))), Object.entries(g.acts).filter(([k]) => k !== 'runs').slice(0, 3).map(([k, n]) => { const x = actName({ act: k }, L); return lamp(x.tone, `${x.text} ${num(n)}`); }), h('span.small.soft.num', {}, count(g.routes, 'route')));
@@ -230,7 +253,7 @@ function decoratorPage(d) {
 /* ================= problems ================= */
 function problemsTab(a) {
   if (!a.findings.length) return none(L('ما لقينا مشاكل. راجع الراوتات المفتوحة بنفسك بعد.', 'No problems found. Still look over the open routes yourself.'));
-  const names = { bad: L('مهم', 'Serious'), wait: L('تأكد منه', 'Check it'), off: L('للعلم', 'Note') }, DATA = /^(leak|exclude-idle|rules-idle|field-dropped|extra-fields|body-free|upload-free|cookie-open|open-redirect|ssrf|sql|command|path|cors-any|tls-off|token-url)$/;
+  const names = { bad: L('مهم', 'Serious'), wait: L('تأكد منه', 'Check it'), off: L('للعلم', 'Note') }, DATA = /^(leak|exclude-idle|rules-idle|field-dropped|extra-fields|body-free|upload-free|cookie-open|open-redirect|ssrf|sql|command|path|cors-any|tls-off|token-url|plain-http|service-key)$/;
   return filtered('problems', a.findings, [['all', L('كلها', 'All'), () => true], ['bad', names.bad, (f) => f.tone === 'bad'], ['who', L('الدخول', 'Access'), (f) => !DATA.test(f.k)], ['data', L('البيانات', 'Data'), (f) => DATA.test(f.k)]], (f) => { const t = findingText(f, L); return `${t.title} ${t.text} ${f.p || ''}`; }, L('ابحث في المشاكل', 'Find a problem'), (l) => rows(l, (f) => {
     const t = findingText(f, L);
     return fold([grow(h('strong', {}, t.title), f.p && h('div.small.soft.mono.dots', {}, `${f.p}:${f.l}`)), f.routes.length > 0 && h('span.small.soft.num', {}, count(f.routes.length, 'route')), lamp(f.tone, names[f.tone])], () => [h('p', {}, t.text), f.p && h('div', {}, fileLink(f.p, f.l)), f.p && code(f.p, Math.max(1, f.l - 3), f.l + 12, [f.l]),

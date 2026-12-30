@@ -57,6 +57,7 @@ const routes = {
   'GET /api/projects/:id/decorator': about('decorator', (q) => [Number(q.get('n'))]),
   'GET /api/projects/:id/incoming': about('incoming', () => []),
   'GET /api/projects/:id/outgoing': about('outgoing', () => []),
+  'GET /api/projects/:id/services': about('services', () => []),
   'GET /api/projects/:id/source': about('source', (q) => [text(q, 'p'), Number(q.get('from')) || 1, Number(q.get('to')) || undefined]),
 };
 
